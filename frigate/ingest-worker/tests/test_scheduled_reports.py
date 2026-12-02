@@ -374,22 +374,33 @@ def test_preview_custom_range_uses_exact_start_and_end(fake_backend):
     assert "Report 28.11 20:00 – 30.11 08:30" in result["text"]  # titled in the report timezone (Kyiv)
 
 
-def test_preview_api_validates_custom_range(monkeypatch):
-    from fastapi.testclient import TestClient
+# The endpoint functions are called directly (all params passed, since a bare call would get
+# FastAPI's Query() defaults) -- fastapi.testclient needs an extra package CI doesn't install.
+def _preview(start=None, end=None):
     import api
-    client = TestClient(api.app)
-    h = {"X-API-Key": "test-key"}
-    r = client.post("/reports/scheduled/preview?end=2026-12-01T00:00:00Z", headers=h)
-    assert r.status_code == 400 and "start" in r.json()["detail"]
-    r = client.post("/reports/scheduled/preview?start=2026-12-02T00:00:00Z&end=2026-12-01T00:00:00Z", headers=h)
-    assert r.status_code == 400 and "after" in r.json()["detail"]
-    r = client.post("/reports/scheduled/preview?start=2026-10-01T00:00:00Z&end=2026-12-01T00:00:00Z", headers=h)
-    assert r.status_code == 400 and "31 days" in r.json()["detail"]
+    return api.preview_scheduled_report(camera="*", schedule=None, hours=24, group="all", send=False,
+                                        source="hourly", start=start, end=end)
+
+
+def test_preview_api_validates_custom_range(monkeypatch):
+    from fastapi import HTTPException
+    d = lambda s: datetime.fromisoformat(s).replace(tzinfo=timezone.utc)  # noqa: E731
+    for start, end, detail in ((None, d("2026-12-01"), "start"),
+                               (d("2026-12-02"), d("2026-12-01"), "after"),
+                               (d("2026-10-01"), d("2026-12-01"), "31 days")):
+        with pytest.raises(HTTPException) as exc:
+            _preview(start, end)
+        assert exc.value.status_code == 400 and detail in exc.value.detail
+
+
+def _history(**kw):
+    import api
+    args = dict(month=None, camera=None, group=None, schedule=None, status=None, limit=20, offset=0)
+    return api.get_scheduled_report_history(**{**args, **kw})
 
 
 def test_report_history_filters_and_pages(conn_ok):
-    from fastapi.testclient import TestClient
-    import api
+    from fastapi import HTTPException
     group = f"pytest-{uuid.uuid4().hex[:6]}"
     base = datetime(2026, 11, 1, 21, tzinfo=timezone.utc)
     try:
@@ -397,17 +408,15 @@ def test_report_history_filters_and_pages(conn_ok):
             start = base + timedelta(days=i * 10)  # Nov 1, 11, 21; Dec 1, 11
             row = db.claim_scheduled_report(group, "night", "cam", start, start + timedelta(hours=10), 15)
             db.complete_scheduled_report(row["id"], "skipped" if i == 0 else "done")
-        client = TestClient(api.app)
-        h = {"X-API-Key": "test-key"}
-        r = client.get(f"/reports/scheduled/history?group={group}&limit=2", headers=h).json()
+        r = _history(group=group, limit=2)
         assert r["total"] == 5 and len(r["items"]) == 2
-        assert r["items"][0]["window_start"].startswith("2026-12-11")  # newest window first
-        r = client.get(f"/reports/scheduled/history?group={group}&limit=2&offset=4", headers=h).json()
-        assert [i["window_start"][:10] for i in r["items"]] == ["2026-11-01"]
-        r = client.get(f"/reports/scheduled/history?group={group}&month=2026-11", headers=h).json()
-        assert r["total"] == 3
-        r = client.get(f"/reports/scheduled/history?group={group}&status=skipped", headers=h).json()
-        assert r["total"] == 1
-        assert client.get("/reports/scheduled/history?month=nov", headers=h).status_code == 400
+        assert r["items"][0]["window_start"].date().isoformat() == "2026-12-11"  # newest window first
+        r = _history(group=group, limit=2, offset=4)
+        assert [i["window_start"].date().isoformat() for i in r["items"]] == ["2026-11-01"]
+        assert _history(group=group, month="2026-11")["total"] == 3
+        assert _history(group=group, status="skipped")["total"] == 1
+        with pytest.raises(HTTPException) as exc:
+            _history(month="nov")
+        assert exc.value.status_code == 400
     finally:
         db._execute("DELETE FROM yard_stats.scheduled_reports WHERE group_key = %s", (group,))

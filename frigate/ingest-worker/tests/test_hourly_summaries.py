@@ -411,10 +411,11 @@ def test_month_view_rolls_hours_up_into_days(scene, fake_llm):
     assert day["granularity"] == "hour" and len(day["hours"]) == 24
 
 
-def test_hourly_api_period_view_and_bad_date():
-    from fastapi.testclient import TestClient
+def test_hourly_api_rejects_a_bad_date():
+    # Called directly: fastapi.testclient needs an extra package CI doesn't install. (An unknown
+    # `view` is rejected by the Query pattern before the function runs -- 422 from FastAPI.)
+    from fastapi import HTTPException
     import api
-    client = TestClient(api.app)
-    h = {"X-API-Key": "test-key"}
-    assert client.get("/reports/hourly?view=day&date=02-12-2026", headers=h).status_code == 400
-    assert client.get("/reports/hourly?view=year", headers=h).status_code == 422
+    with pytest.raises(HTTPException) as exc:
+        api.get_hourly_summaries(hours=48, camera=None, view="day", date_="02-12-2026")
+    assert exc.value.status_code == 400
