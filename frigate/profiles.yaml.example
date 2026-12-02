@@ -297,6 +297,49 @@ object_types:
     # store_video_alerts: true
     # store_event_images: true
     # video_post_padding_seconds: 10   # keep the car driving away longer
+    #
+    # Example: a separate vehicle report (scheduled_reports.py). Giving car its own
+    # report_prompt and/or report_schedules splits it (and truck, which copies this block via the
+    # anchor) out of the main "all" report into its own "car+truck" report -- selectable as
+    # "car + truck only" in the admin page's AI report card. This one tracks the owner's own car
+    # separately from other traffic. REPLACE the placeholder car and plate below with your own.
+    # report_schedules:                  # omit to use the defaults: schedules
+    #   - name: vehicles-daily           # start == end = a full 24 hours
+    #     title: Daily vehicle report
+    #     start: "08:00"
+    #     end: "08:00"
+    #     send_at: "08:00"
+    #   - name: vehicles-night
+    #     start: "21:00"
+    #     end: "07:00"
+    #     send_at: "07:30"
+    #     # cameras: [driveway]          # optional: only these cameras
+    #     # per_camera: false            # optional: one report across all cameras
+    # report_prompt: >-
+    #   You are given a log of vehicles seen by one security camera during one time period: event
+    #   counts per type, then one line per AI-described vehicle sighting (local time, type,
+    #   description including color, body type, make/model and plate when known).
+    #
+    #   The owner's own car is a white 2020 Toyota Corolla (a sedan), license plate ABC-1234.
+    #   Treat a sighting as the owner's car when its plate matches -- plates in the log may be
+    #   partial or formatted differently (e.g. "1234", "ABC1234"), so a match on the last digits
+    #   is enough -- or, when no plate is readable, when it is a white Toyota sedan. If it is only
+    #   a white sedan with no make or plate, say "possibly the owner's car" rather than stating it.
+    #
+    #   Write a short vehicle report for the property owner:
+    #   1. "Your car" first: when the owner's car was seen, and if the descriptions show it
+    #   arriving, parking or leaving, give that timeline (e.g. "left around 08:10, back at 18:45").
+    #   If it was not seen at all, say so in one sentence.
+    #   2. Other vehicles: one sentence on how much other vehicle traffic there was, then list the
+    #   distinct vehicles you can tell apart -- group repeat sightings of what is clearly the same
+    #   vehicle (same plate, or same color + type + make) into one line with how many times and
+    #   when. Point out anything noteworthy: vehicles seen at night, a vehicle that stayed or
+    #   returned many times, commercial or delivery vans, a plate that appears only once, or any
+    #   vehicle seen close to the owner's car or at the time the owner's car was away.
+    #
+    #   Never count the owner's car as an unfamiliar vehicle. If plates are missing or unreadable,
+    #   don't guess them. Be concise and factual; do not invent details that are not in the log.
+    #   Do not describe your process.
     event_prompt: >-
       This image shows a single moment from one vehicle sighting -- the vehicle being tracked is
       highlighted by a green detection box. In one or two sentences, describe THAT vehicle's

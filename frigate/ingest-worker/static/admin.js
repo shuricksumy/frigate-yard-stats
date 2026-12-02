@@ -267,7 +267,7 @@ function adminApp() {
         key: g.key,
         label: g.key === "all"
           ? (g.exclude_object_types ? "All types except " + g.exclude_object_types.join(", ") : "All types")
-          : g.object_types.join(", "),
+          : g.object_types.join(" + ") + " only",
       }));
       // No schedules configured at all -- the backend still serves an "all" report.
       return list.length ? list : [{ key: "all", label: "All types" }];

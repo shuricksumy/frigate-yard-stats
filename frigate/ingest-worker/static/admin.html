@@ -562,9 +562,9 @@
             </template>
           </select>
         </label>
-        <label x-show="aiReportGroups().length > 1">
+        <label title="Which object types the report covers. Types with their own report_prompt / report_schedules in profiles.yaml get a separate report here.">
           Report
-          <select x-model="aiReportGroup">
+          <select x-model="aiReportGroup" @change="aiReportFrame = aiReportFrame.startsWith('s:') ? 'h:24' : aiReportFrame">
             <template x-for="g in aiReportGroups()" :key="g.key">
               <option :value="g.key" x-text="g.label"></option>
             </template>
