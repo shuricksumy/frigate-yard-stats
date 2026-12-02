@@ -15,6 +15,7 @@ import db
 import llm
 import mqtt_ingest
 import profile_config
+import profile_validator
 import report
 import scheduled_reports
 import schemas
@@ -674,6 +675,22 @@ def admin_disk_usage():
         "event_images_storage": admin.dir_size_bytes(config.EVENT_IMAGES_STORAGE_PATH),
         "event_images_storage_by_object_type": admin.dir_size_by_object_type(config.EVENT_IMAGES_STORAGE_PATH),
         "event_images_storage_by_camera": admin.dir_size_by_camera(config.EVENT_IMAGES_STORAGE_PATH),
+    }
+
+
+@app.get("/admin/profile/validate", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_validate_profile():
+    """Re-reads profiles.yaml from disk (AI_STAGE_PROFILE_PATH) and validates it -- YAML syntax with
+    line/column and a hint, unknown keys (typos), bad values, report schedules. The file is
+    bind-mounted, so this checks an edit BEFORE restarting the container. `restart_needed` is true
+    when the file on disk now parses to something different from what the running service loaded at
+    startup (edits only take effect after a restart)."""
+    result = profile_validator.validate_file(config.AI_STAGE_PROFILE_PATH)
+    on_disk = result.pop("profile")
+    return {
+        "path": config.AI_STAGE_PROFILE_PATH,
+        **result,
+        "restart_needed": on_disk is not None and on_disk != (_profile or {}),
     }
 
 

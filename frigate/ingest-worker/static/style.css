@@ -697,3 +697,13 @@ input:disabled, select:disabled {
 .ai-report-recent {
   margin-top: 0.75rem;
 }
+
+/* Admin dashboard: profiles.yaml validation output (syntax errors carry a multi-line excerpt). */
+.profile-issue {
+  margin: 4px 0;
+  padding: 6px 8px;
+  white-space: pre-wrap;
+  font-size: 12px;
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 4px;
+}

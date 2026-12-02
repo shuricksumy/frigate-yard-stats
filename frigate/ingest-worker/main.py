@@ -1,4 +1,5 @@
 import logging
+import sys
 import threading
 
 import uvicorn
@@ -10,6 +11,7 @@ import crop_worker
 import db
 import mqtt_ingest
 import profile_config
+import profile_validator
 import scheduled_reports
 import video_worker
 import visit_summary_worker
@@ -20,11 +22,21 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 
 def main():
+    # Validated first, before touching the database: a profiles.yaml that can't be parsed stops the
+    # service with a readable message (file, line, column, the offending lines and a hint) instead
+    # of a yaml traceback. Smaller problems (unknown keys, bad values) are logged and startup goes
+    # on, since every one of them already has a runtime fallback. Check an edited file without
+    # restarting: the admin dashboard's "Validate profile" button, or
+    # `docker compose exec ingest-worker python profile_validator.py`.
+    try:
+        profile = profile_validator.load_profile(config.AI_STAGE_PROFILE_PATH)
+    except profile_validator.ProfileError as exc:
+        logging.getLogger("main").error("Cannot start -- profiles.yaml is invalid:\n%s", exc)
+        sys.exit(1)
     db.ensure_schema()
-    # Loaded once here and threaded through to every worker that needs to resolve a per-object-type
+    # The profile is loaded once (above) and threaded through to every worker that needs to resolve a per-object-type
     # Telegram mode or AI-stage enable flag (profile_config.py) -- avoids each thread re-reading
     # profiles.yaml off disk independently.
-    profile = ai_worker.load_profile(config.AI_STAGE_PROFILE_PATH)
     # Lets /admin/overview resolve real per-deployment settings (profile_config.flag_summary)
     # instead of only ever showing config.py's hardcoded fallback -- see api.py's own comment.
     api.set_profile(profile)

@@ -68,6 +68,9 @@ function adminApp() {
     checkingEmbed: false,
     embedCheck: null,
 
+    validatingProfile: false,
+    profileCheck: null,
+
     backfilling: false,
     backfillResult: "",
     reindexing: false,
@@ -461,6 +464,26 @@ function adminApp() {
       } finally {
         this.checkingEmbed = false;
       }
+    },
+
+    // Re-reads profiles.yaml from disk and validates it -- check an edit before restarting.
+    async validateProfile() {
+      this.validatingProfile = true;
+      this.profileCheck = null;
+      try {
+        this.profileCheck = await this._get("/admin/profile/validate");
+      } catch (e) {
+        this.profileCheck = { ok: false, errors: [{ line: null, path: "", message: e.message }], warnings: [] };
+      } finally {
+        this.validatingProfile = false;
+      }
+    },
+
+    profileIssueText(issue) {
+      if (issue.syntax) return issue.message;
+      let where = issue.line ? "line " + issue.line : "";
+      if (issue.path) where = where ? where + " (" + issue.path + ")" : issue.path;
+      return where ? where + ": " + issue.message : issue.message;
     },
 
     async backfillEmbeddings() {

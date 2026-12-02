@@ -286,8 +286,8 @@ def process_report(row: dict, group: dict, schedule: dict, start_local: datetime
         db.complete_scheduled_report(report_id, "done", message_id)
         logger.info("Scheduled report %s/%s/%s sent", group["key"], schedule["name"], row["camera"])
     except Exception:
-        logger.exception("Scheduled report id=%s (%s/%s/%s) failed",
-                         report_id, group["key"], schedule["name"], row["camera"])
+        llm.log_call_failure(logger, "Scheduled report id=%s (%s/%s/%s) failed",
+                             report_id, group["key"], schedule["name"], row["camera"])
         db.fail_scheduled_report(report_id, max_attempts)
 
 

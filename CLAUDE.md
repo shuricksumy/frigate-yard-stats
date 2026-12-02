@@ -992,6 +992,24 @@ and `frigate/.env.example` for the exact keys, and `docs/configuration.md`'s "Ho
 section for the operational/cost/privacy tradeoffs and which provider tends to suit which kind of
 description task.
 
+### Profile validation (`profile_validator.py`)
+
+`main.py` loads `profiles.yaml` through `profile_validator.load_profile` **before**
+`db.ensure_schema()`. A file that can't be used at all (unreadable, invalid YAML, or a non-mapping
+top level) raises `ProfileError`, which `main.py` logs as one readable message and exits 1 on. The
+message gives the file, line and column, the surrounding lines with a caret, and an indentation
+hint (the usual cause: a key one space off from its sibling, or a TAB). Everything else (unknown
+keys with a `difflib` "did you mean", misplaced keys, bad bool/number/mode/provider values, report
+schedule shape/times, timezone) is reported with its line number (via `yaml.compose` node marks)
+and only *logged*, since each already has a runtime fallback. The known-key sets live at the top of
+`profile_validator.py`; **add a new `profiles.yaml` key there too**, or every deployment that sets
+it gets an "unknown key" warning (`tests/test_profile_validator.py` asserts that the shipped
+`profiles.yaml`/`profiles.yaml.example` produce zero warnings, which catches this).
+`ai_worker.load_profile` delegates to it. `GET /admin/profile/validate` (the admin Health card's
+**Validate** button) re-reads the bind-mounted file, so an edit can be checked before a restart,
+and reports `restart_needed` when the file on disk differs from what was loaded. The CLI form is
+`python profile_validator.py [path]`.
+
 ### Per-object-type overrides (`profile_config.py`)
 
 A number of settings live entirely in `profiles.yaml`, not `.env` -- deliberately: these are all

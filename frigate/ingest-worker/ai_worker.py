@@ -1,6 +1,6 @@
 import logging
 
-import yaml
+import profile_validator
 
 import config
 import db
@@ -12,8 +12,9 @@ logger = logging.getLogger(__name__)
 
 
 def load_profile(path: str) -> dict:
-    with open(path) as f:
-        return yaml.safe_load(f)
+    # Validates as it loads -- a broken file raises profile_validator.ProfileError with the line,
+    # column and a hint rather than a bare yaml traceback; smaller problems are logged.
+    return profile_validator.load_profile(path)
 
 
 
@@ -84,7 +85,7 @@ def process_claimed_event(row: dict, profile: dict) -> None:
         logger.info("AI analysis done for raw_event id=%s object_label=%s", event_id, fields["object_label"])
 
     except Exception:
-        logger.exception("AI analysis failed for raw_event id=%s det_id=%s", event_id, row.get("det_id"))
+        llm.log_call_failure(logger, "AI analysis failed for raw_event id=%s det_id=%s", event_id, row.get("det_id"))
         db.fail_ai_event(event_id, config.AI_STAGE_MAX_ATTEMPTS)
 
 

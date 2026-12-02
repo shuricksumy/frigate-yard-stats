@@ -36,7 +36,7 @@ def process_claimed_visit(row: dict, visit_summary_config: dict) -> None:
         db.complete_visit_summary(visit_id, summary, embedding)
         logger.info("Visit summary done for visit id=%s", visit_id)
     except Exception:
-        logger.exception("Visit summary failed for visit id=%s", visit_id)
+        llm.log_call_failure(logger, "Visit summary failed for visit id=%s", visit_id)
         db.fail_visit_summary(
             visit_id, visit_summary_config.get("max_attempts", config.AI_STAGE_MAX_ATTEMPTS)
         )

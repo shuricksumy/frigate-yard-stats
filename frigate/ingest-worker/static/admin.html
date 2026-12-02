@@ -52,6 +52,28 @@
           <button @click="checkEmbeddingBackend()" :disabled="checkingEmbed">Check now</button>
         </div>
       </div>
+      <div class="admin-row">
+        <span class="row-label">profiles.yaml</span>
+        <div class="row-badges">
+          <span :class="!profileCheck ? '' : (profileCheck.ok ? 'ok-text' : 'bad-text')"
+                x-text="!profileCheck ? 'Not checked yet' : (profileCheck.ok
+                  ? 'Valid' + (profileCheck.warnings.length ? ' -- ' + profileCheck.warnings.length + ' warning(s)' : '')
+                  : 'INVALID -- ' + profileCheck.errors.length + ' error(s)')"></span>
+          <span class="flag flag-off" x-show="profileCheck && profileCheck.restart_needed"
+                title="The file on disk differs from what the running service loaded -- restart the container to apply it">changed on disk -- restart to apply</span>
+        </div>
+        <div class="row-actions">
+          <button @click="validateProfile()" :disabled="validatingProfile">Validate</button>
+        </div>
+      </div>
+      <div x-show="profileCheck && (profileCheck.errors.length || profileCheck.warnings.length)">
+        <template x-for="(issue, i) in (profileCheck ? profileCheck.errors : [])" :key="'e' + i">
+          <pre class="profile-issue bad-text" x-text="'ERROR    ' + profileIssueText(issue)"></pre>
+        </template>
+        <template x-for="(issue, i) in (profileCheck ? profileCheck.warnings : [])" :key="'w' + i">
+          <pre class="profile-issue" x-text="'WARNING  ' + profileIssueText(issue)"></pre>
+        </template>
+      </div>
       <div class="admin-row" x-show="overview">
         <span class="row-label">Vector index</span>
         <div class="row-badges">

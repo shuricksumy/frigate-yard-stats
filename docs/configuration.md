@@ -291,6 +291,32 @@ Deletion is permanent and takes the events' `sightings` (AI analysis text and em
 stored images/clips on disk with them. If you only want the space back and would rather keep the
 text searchable, use `/retention/purge`'s `only_media` mode instead.
 
+## Validating `profiles.yaml`
+
+`profiles.yaml` is checked every time `ingest-worker` starts. If the file can't be parsed (most
+often a key indented one space off), the service refuses to start and logs exactly where the
+problem is, instead of a Python traceback:
+
+```
+ERROR main: Cannot start -- profiles.yaml is invalid:
+/app/profiles.yaml: invalid YAML at line 31, column 4: expected <block end>, but found '<block mapping start>'
+  >   31 |    report_schedules:
+         |    ^
+  Hint: this line is indented 3 space(s) but the key above it ('event_prompt') is indented 4 -- keys in the same block must start at exactly the same column.
+```
+
+Smaller problems don't stop startup but are logged with their line number. They include unknown
+keys (typos, with a "did you mean" suggestion), keys in the wrong section, wrong value types
+(e.g. `"true"` in quotes), unknown Telegram modes or providers, report schedules with bad
+times, and an unknown timezone.
+
+You can check an edited file **before** restarting the container in two ways:
+
+- Click the admin dashboard's **Validate** button (Health card, `profiles.yaml` row,
+  `GET /admin/profile/validate`). It re-reads the bind-mounted file from disk and also shows
+  whether it differs from what the running service loaded ("restart to apply").
+- Run `docker compose exec ingest-worker python profile_validator.py` (exit code 1 on errors).
+
 ## Per-object-type overrides
 
 A number of settings live entirely in `frigate/profiles.yaml`, not `.env` at all. Two categories:

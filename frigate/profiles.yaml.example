@@ -7,6 +7,13 @@
 # container is enough; no image rebuild needed. frigate/ingest-worker/profiles.yaml is a separate
 # copy baked into the image as the fallback default (used only if the bind mount is ever removed).
 #
+# VALIDATION: this file is checked on every start. A YAML syntax error (most often a key indented
+# one space off from the key above it) stops ingest-worker with the exact line, column and a hint
+# in its log, instead of a traceback; typos/unknown keys, wrong value types and bad report
+# schedules are logged with their line number. Check an edit BEFORE restarting with the admin
+# dashboard's "Validate" button (/ui/admin, Health card) or:
+#   docker compose exec ingest-worker python profile_validator.py
+#
 # Configures the internal AI stage -- ai_worker.py (ai_events_stage_enabled below), the only
 # AI-stage implementation in this project now (n8n/metadata-processor.json was deleted as stale --
 # it never moved past the old vehicle_sightings/person_sightings shape this project moved away
@@ -270,7 +277,7 @@
 #   video_retry_wait_seconds: 5
 #   video_max_age_hours: null   # null = no limit
 #   ai_stage_parallel_limit: 2
-#   ai_stage_stale_minutes: 5
+#   ai_stage_stale_minutes: 5        # keep ABOVE every type's timeout_seconds (in minutes), see below
 #   ai_stage_max_attempts: 3
 #   ai_stage_max_age_hours: null   # null = no limit
 #   ai_stage_poll_interval_seconds: 5
@@ -423,8 +430,15 @@ object_types:
 #   chat_path: /REPLACE_WITH_SUMMARY_SLOT/v1/chat/completions
 #   # model: gpt-4o                 # openai/anthropic only
 #   # max_tokens: 512                # anthropic only
-#   timeout_seconds: 60
+#   # A text-only call, but it shares the model slot with the image analyses -- when that slot is
+#   # busy, this request waits in its queue, so give it the same patience as the image calls
+#   # (a local model under load can need several minutes).
+#   timeout_seconds: 180
 #   parallel_limit: 2
+#   # A row still "processing" after stale_minutes is treated as crashed and handed out AGAIN --
+#   # always keep this longer than timeout_seconds, or a slow but healthy call gets the same visit
+#   # summarized twice in parallel. E.g. timeout_seconds: 600 (10 min) -> stale_minutes: 12.
+#   # The validator warns when they don't fit.
 #   stale_minutes: 5
 #   max_attempts: 3
 #   poll_interval_seconds: 5
@@ -453,7 +467,8 @@ object_types:
 #   timezone: Europe/Berlin          # IANA zone for start/end/send_at; default: $TZ, else UTC
 #   provider: llama_proxy            # or openai / anthropic -- same keys as visit_summary
 #   chat_path: /REPLACE_WITH_SUMMARY_SLOT/v1/chat/completions
-#   timeout_seconds: 180
+#   timeout_seconds: 180             # a 24h window is a long prompt; raise for a slow local model
+#   stale_minutes: 15                # keep above timeout_seconds (same reason as visit_summary)
 #   max_attempts: 3
 #   max_delay_minutes: 120
 #   max_input_lines: 300             # more sightings than this are sampled evenly

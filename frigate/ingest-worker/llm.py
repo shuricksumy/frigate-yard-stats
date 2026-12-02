@@ -20,6 +20,27 @@ import config
 logger = logging.getLogger(__name__)
 
 
+def log_call_failure(log: logging.Logger, message: str, *args) -> None:
+    """Call from inside an `except` block around a model call. An expected network failure (the
+    model didn't answer in time, the host is unreachable, an HTTP error status) is logged as ONE
+    readable line -- a full urllib3/requests traceback adds nothing for those, and a busy local
+    model makes timeouts routine. Anything else is logged with its traceback as before, since that
+    is a real bug worth seeing in full."""
+    import sys
+    exc = sys.exc_info()[1]
+    if isinstance(exc, requests.Timeout):
+        log.warning(message + " -- the model did not answer in time (%s). It will be retried; if this "
+                    "keeps happening, raise timeout_seconds in profiles.yaml (the model may be busy "
+                    "with other requests).", *args, exc)
+    elif isinstance(exc, requests.ConnectionError):
+        log.warning(message + " -- cannot reach the model (%s). It will be retried.", *args, exc)
+    elif isinstance(exc, requests.HTTPError) and exc.response is not None:
+        body = (exc.response.text or "").strip().replace("\n", " ")[:300]
+        log.error(message + " -- HTTP %s from %s: %s", *args, exc.response.status_code, exc.response.url, body)
+    else:
+        log.exception(message, *args)
+
+
 _warned_llama_proxy_multi_image = False
 
 
