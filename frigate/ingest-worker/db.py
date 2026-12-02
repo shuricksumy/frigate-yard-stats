@@ -1427,6 +1427,11 @@ def run_retention_cleanup(retention_months: int) -> None:
         "DELETE FROM yard_stats.raw_events WHERE start_ts < now() - (%s || ' months')::interval",
         (retention_months,),
     )
+    # Scheduled-report history (report text summarizes the same sightings) follows the same policy.
+    _execute(
+        "DELETE FROM yard_stats.scheduled_reports WHERE window_end < now() - (%s || ' months')::interval",
+        (retention_months,),
+    )
     logger.info(
         "Retention cleanup applied (retention_months=%s, video_files_deleted=%s)",
         retention_months, deleted_files,
@@ -2736,3 +2741,127 @@ def get_report_data(
         params, fetch=True,
     )
     return {"sightings": sightings}
+
+
+# ---- Scheduled Telegram reports (scheduled_reports.py) ----
+
+def _report_type_clause(object_types: list[str] | None, exclude_object_types: list[str] | None,
+                        column: str) -> tuple[str, list]:
+    # Same include-or-exclude shape as claim_video_batch's filter (see profile_config's
+    # _claim_filter): include-only for a group of types with their own report config, exclude-only
+    # for the "all" group (every type on the defaults: config, including labels never mentioned in
+    # profiles.yaml at all -- which an include-list could never enumerate).
+    if object_types is not None:
+        return f"AND {column} = ANY(%s)", [object_types]
+    if exclude_object_types:
+        return f"AND NOT ({column} = ANY(%s))", [exclude_object_types]
+    return "", []
+
+
+def get_report_activity(
+    start: datetime, end: datetime, camera: str | None = None,
+    object_types: list[str] | None = None, exclude_object_types: list[str] | None = None,
+) -> dict:
+    """Everything a scheduled report is written from, for one window: raw_events counts per object
+    type (every ingested event, analyzed or not), and the AI-described sightings in chronological
+    order. Window is half-open [start, end) on the event's start_ts so back-to-back windows
+    (21:00-07:00 then 07:00-21:00) never count an event twice. camera=None means every camera."""
+    camera_clause, camera_params = ("AND re.camera = %s", [camera]) if camera else ("", [])
+    type_clause, type_params = _report_type_clause(object_types, exclude_object_types, "re.objects")
+    counts = _execute(
+        f"""
+        SELECT re.objects AS object_type, count(*)::int AS count
+        FROM yard_stats.raw_events re
+        WHERE re.start_ts >= %s AND re.start_ts < %s {camera_clause} {type_clause}
+        GROUP BY re.objects ORDER BY count DESC, re.objects
+        """,
+        [start, end, *camera_params, *type_params], fetch=True,
+    )
+    sightings = _execute(
+        f"""
+        SELECT re.start_ts, re.camera, s.object_label, s.description
+        FROM yard_stats.sightings s
+        JOIN yard_stats.raw_events re ON re.id = s.raw_event_id
+        WHERE re.start_ts >= %s AND re.start_ts < %s
+          AND s.description IS NOT NULL AND s.description <> ''
+          {camera_clause} {type_clause}
+        ORDER BY re.start_ts ASC, re.id ASC
+        """,
+        [start, end, *camera_params, *type_params], fetch=True,
+    )
+    return {"counts": counts, "sightings": sightings}
+
+
+def claim_scheduled_report(
+    group_key: str, schedule_name: str, camera: str,
+    window_start: datetime, window_end: datetime, stale_minutes: int,
+) -> dict | None:
+    """Atomically claims one report window. Returns the row (status='processing') when the caller
+    should generate/send it: a brand-new window, a 'retry', or a 'processing' row abandoned by a
+    crashed worker for longer than stale_minutes. Returns None when the window is already done/
+    skipped/failed or genuinely in flight -- the UNIQUE key makes this exactly-once across
+    restarts and concurrent ticks, with no separate reap step."""
+    rows = _execute(
+        """
+        INSERT INTO yard_stats.scheduled_reports
+            (group_key, schedule_name, camera, window_start, window_end)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (group_key, schedule_name, camera, window_start) DO UPDATE
+            SET status = 'processing', status_changed_at = now()
+            WHERE yard_stats.scheduled_reports.status = 'retry'
+               OR (yard_stats.scheduled_reports.status = 'processing'
+                   AND yard_stats.scheduled_reports.status_changed_at
+                       < now() - (%s * interval '1 minute'))
+        RETURNING *
+        """,
+        (group_key, schedule_name, camera, window_start, window_end, stale_minutes),
+        fetch=True,
+    )
+    return rows[0] if rows else None
+
+
+def set_scheduled_report_text(report_id: int, report_text: str) -> None:
+    # Saved before the Telegram send, so a send failure retries only the send, never re-runs the LLM.
+    _execute(
+        "UPDATE yard_stats.scheduled_reports SET report_text = %s WHERE id = %s",
+        (report_text, report_id),
+    )
+
+
+def complete_scheduled_report(report_id: int, status: str, telegram_message_id: int | None = None) -> None:
+    if status not in ("done", "skipped"):
+        raise ValueError(f"Invalid terminal status: {status}")
+    _execute(
+        """
+        UPDATE yard_stats.scheduled_reports
+        SET status = %s, status_changed_at = now(), telegram_message_id = %s
+        WHERE id = %s
+        """,
+        (status, telegram_message_id, report_id),
+    )
+
+
+def fail_scheduled_report(report_id: int, max_attempts: int) -> None:
+    # Same retry-or-fail-with-cap CASE as every queue stage's own fail function.
+    _execute(
+        """
+        UPDATE yard_stats.scheduled_reports
+        SET attempt_count = attempt_count + 1,
+            status = CASE WHEN attempt_count + 1 >= %s THEN 'failed' ELSE 'retry' END,
+            status_changed_at = now()
+        WHERE id = %s
+        """,
+        (max_attempts, report_id),
+    )
+
+
+def list_scheduled_reports(limit: int = 20) -> list[dict]:
+    return _execute(
+        """
+        SELECT id, group_key, schedule_name, camera, window_start, window_end, status,
+               attempt_count, report_text, telegram_message_id, created_at, status_changed_at
+        FROM yard_stats.scheduled_reports
+        ORDER BY created_at DESC LIMIT %s
+        """,
+        (limit,), fetch=True,
+    )

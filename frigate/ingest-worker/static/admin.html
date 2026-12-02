@@ -529,6 +529,78 @@
       <p class="status-line" x-show="reportError" style="color:#ff6b6b" x-text="reportError"></p>
     </section>
 
+    <!-- ============ AI report (same as the scheduled Telegram reports) ============ -->
+    <section class="admin-card">
+      <h2>AI report</h2>
+      <p class="status-line">
+        An LLM-written summary of a camera's activity, highlighting anything unusual -- the same
+        report the scheduled Telegram reports send (profiles.yaml: report_schedules / report_prompt,
+        reports:). Generated on demand; never counted as a scheduled send.
+        <span x-show="aiReportConfig">
+          Scheduled reports are <strong x-text="aiReportConfig && aiReportConfig.enabled ? 'on' : 'off'"></strong>
+          (timezone <span x-text="aiReportConfig && aiReportConfig.timezone"></span>).
+        </span>
+      </p>
+      <div class="admin-row">
+        <label>
+          Time frame
+          <select x-model="aiReportFrame">
+            <template x-for="h in [1, 3, 6, 12, 24]" :key="h">
+              <option :value="'h:' + h" x-text="'Last ' + h + ' hour' + (h > 1 ? 's' : '')"></option>
+            </template>
+            <template x-for="s in aiReportSchedules()" :key="s.name">
+              <option :value="'s:' + s.name" x-text="'Last ' + s.name + ' (' + s.start + '–' + s.end + ')'"></option>
+            </template>
+          </select>
+        </label>
+        <label>
+          Camera
+          <select x-model="aiReportCamera">
+            <option value="*">All cameras (one report)</option>
+            <template x-for="c in cameras" :key="c">
+              <option :value="c" x-text="c"></option>
+            </template>
+          </select>
+        </label>
+        <label x-show="aiReportGroups().length > 1">
+          Report
+          <select x-model="aiReportGroup">
+            <template x-for="g in aiReportGroups()" :key="g.key">
+              <option :value="g.key" x-text="g.label"></option>
+            </template>
+          </select>
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" x-model="aiReportSend">
+          Also send to Telegram
+        </label>
+        <button @click="generateAiReport()" :disabled="generatingAiReport"
+                x-text="generatingAiReport ? 'Generating… (can take a minute)' : 'Generate report'"></button>
+      </div>
+      <p class="status-line" x-show="aiReportError" style="color:#ff6b6b" x-text="aiReportError"></p>
+      <div x-show="aiReportResult" class="ai-report-result">
+        <p class="status-line" x-text="aiReportResultMeta"></p>
+        <div class="ai-report-text" x-html="aiReportResult"></div>
+      </div>
+      <details x-show="aiReportConfig && aiReportConfig.recent && aiReportConfig.recent.length" class="ai-report-recent">
+        <summary>Recent scheduled reports</summary>
+        <table class="admin-table">
+          <thead><tr><th>Window</th><th>Report</th><th>Camera</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            <template x-for="r in (aiReportConfig && aiReportConfig.recent) || []" :key="r.id">
+              <tr>
+                <td x-text="new Date(r.window_start).toLocaleString() + ' – ' + new Date(r.window_end).toLocaleTimeString()"></td>
+                <td x-text="r.schedule_name + (r.group_key !== 'all' ? ' (' + r.group_key + ')' : '')"></td>
+                <td x-text="r.camera === '*' ? 'all' : r.camera"></td>
+                <td x-text="r.status"></td>
+                <td><button x-show="r.report_text" @click="aiReportResult = r.report_text.replace(/\n/g, '<br>'); aiReportResultMeta = 'Scheduled report #' + r.id">View</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </details>
+    </section>
+
   </div>
 
   <footer class="app-footer" x-show="versionInfo" style="display:none">

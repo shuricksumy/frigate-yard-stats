@@ -156,6 +156,14 @@
 #     on disk AND what is sent to Telegram. Frigate's continuous-recording endpoint itself may pad
 #     a little extra onto either edge, so treat the result as approximate, not frame-exact.
 #     Negative values are clamped to 0. Hardcoded fallback: 5 / 5 (the original fixed window).
+#   report_schedules / report_prompt -- scheduled Telegram reports (scheduled_reports.py; engine
+#     settings in the `reports:` block at the bottom of this file). report_schedules is a list of
+#     up to 5 {name, start, end, send_at} entries (local times in reports.timezone; optional:
+#     title, per_camera (default true), cameras, send_when_empty). A type with its own
+#     report_schedules and/or report_prompt gets its own report message; types resolving to the
+#     same schedules+prompt are combined into one ("all" for everything on defaults:). Set
+#     report_schedules: [] on a type to leave it out of reports. Hardcoded fallback: no schedules
+#     (no reports), and a built-in "summarize + list anything unusual" prompt.
 #   ai_image_max_dimension -- the long side (px) of the downscaled copy actually sent to the VLM
 #     and stored in Postgres (raw_events.crop_image_base64) -- a downscale of Frigate's own
 #     best-detection-score snapshot (crop.fetch_frigate_snapshot_base64; see CLAUDE.md's
@@ -240,6 +248,12 @@
 #   store_event_images: false
 #   video_pre_padding_seconds: 5
 #   video_post_padding_seconds: 5
+#   # Scheduled Telegram reports -- see the `reports:` block at the bottom of this file.
+#   report_schedules:
+#     - {name: night, start: "21:00", end: "07:00", send_at: "07:30"}
+#     - {name: day,   start: "07:00", end: "21:00", send_at: "21:30"}
+#   report_prompt: >-
+#     Summarize the period in one or two sentences, then list anything unusual. Be concise.
 #   # Plain technical tuning knobs -- defaults: ONLY, never per-type (see the block above).
 #   parallel_limit: 2
 #   stale_minutes: 5
@@ -300,6 +314,8 @@ object_types:
     chat_path: /REPLACE_WITH_PERSON_SLOT/v1/chat/completions
     timeout_seconds: 180
     # video_pre_padding_seconds: 10    # see them approaching
+    # report_prompt: >-                 # people get their own report message
+    #   List each person seen with the time, what they wore and did. Flag anyone at night.
     event_prompt: >-
       This image shows a single moment of one person -- the person being tracked is highlighted
       by a green detection box. In one sentence, describe THAT person's clothing colors and what
@@ -320,6 +336,7 @@ object_types:
     telegram_events_mode: image
     # video_pre_padding_seconds: 2
     # video_post_padding_seconds: 3
+    # report_schedules: []              # leave dogs out of scheduled reports
     event_prompt: >-
       This image shows a single moment of one dog -- the dog being tracked is highlighted by a
       green detection box. In one sentence, describe THAT dog's breed and what they appear to be
@@ -377,3 +394,24 @@ object_types:
 #     objects/people/vehicles involved and the overall sequence of activity (e.g. arrived, parked,
 #     approached the door, left). Do not just repeat each individual description -- synthesize an
 #     overall picture. Do not describe your process.
+
+# reports -- scheduled Telegram reports (scheduled_reports.py), engine settings only. WHAT gets
+# reported and WHEN is per object type (report_schedules/report_prompt above). One message per
+# (report group, schedule, camera): e.g. with the defaults: example above, each camera gets a
+# "Night report" at 07:30 covering 21:00-07:00 and a "Day report" at 21:30 covering 07:00-21:00.
+# Each window is sent exactly once (yard_stats.scheduled_reports); a send missed while the
+# container was down still goes out within max_delay_minutes. Windows with no activity are skipped
+# unless the schedule sets send_when_empty: true. Not gated by telegram_*_mode -- needs only
+# TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID. Try a prompt without waiting via
+# POST /reports/scheduled/preview?schedule=night&camera=<camera> (Swagger UI); GET
+# /reports/scheduled shows how this file was resolved and the last reports sent.
+# reports:
+#   enabled: false
+#   timezone: Europe/Berlin          # IANA zone for start/end/send_at; default: $TZ, else UTC
+#   provider: llama_proxy            # or openai / anthropic -- same keys as visit_summary
+#   chat_path: /REPLACE_WITH_SUMMARY_SLOT/v1/chat/completions
+#   timeout_seconds: 180
+#   max_attempts: 3
+#   max_delay_minutes: 120
+#   max_input_lines: 300             # more sightings than this are sampled evenly
+#   poll_interval_seconds: 60

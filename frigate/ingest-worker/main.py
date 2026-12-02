@@ -10,6 +10,7 @@ import crop_worker
 import db
 import mqtt_ingest
 import profile_config
+import scheduled_reports
 import video_worker
 import visit_summary_worker
 import api
@@ -66,6 +67,12 @@ def main():
     if (profile.get("visit_summary") or {}).get("enabled"):
         threading.Thread(
             target=visit_summary_worker.run_forever, args=(profile,), name="visit_summary_worker", daemon=True,
+        ).start()
+    # Scheduled Telegram reports -- top-level `reports:` block, same plain on/off lookup as
+    # visit_summary above; what/when to report is per object type (see scheduled_reports.py).
+    if scheduled_reports.reports_config(profile).get("enabled"):
+        threading.Thread(
+            target=scheduled_reports.run_forever, args=(profile,), name="scheduled_reports", daemon=True,
         ).start()
     uvicorn.run(app, host="0.0.0.0", port=config.API_PORT)
 

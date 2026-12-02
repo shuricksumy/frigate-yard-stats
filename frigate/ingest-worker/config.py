@@ -133,6 +133,21 @@ MIN_EVENT_DURATION_SECONDS = 0
 VIDEO_PRE_PADDING_SECONDS = 5
 VIDEO_POST_PADDING_SECONDS = 5
 
+# Scheduled Telegram reports (scheduled_reports.py) -- hardcoded fallbacks only; everything is
+# configured in profiles.yaml: the top-level `reports:` block (enabled/timezone/LLM endpoint) plus
+# per-object-type `report_schedules`/`report_prompt` (defaults: or object_types.<label>, resolved
+# by profile_config.report_schedules/report_prompt). No schedules configured anywhere = no reports.
+REPORT_MAX_SCHEDULES = 5
+REPORT_DEFAULT_PROMPT = (
+    "You are given the activity log of one security camera for one time period: event counts per "
+    "object type, then one line per AI-described sighting (local time, object type, description). "
+    "Write a short report for the property owner. Start with one or two sentences summarizing the "
+    "period overall (how busy it was and what kind of activity). Then list anything unusual or "
+    "noteworthy, if any -- e.g. unfamiliar vehicles, people at odd hours, someone lingering, "
+    "deliveries, animals. If nothing stands out, say so in one sentence. Be concise and factual; "
+    "do not invent details that are not in the log. Do not describe your process."
+)
+
 # How long to keep data before retention-cleanup deletes it (matches the default that used to
 # live only in n8n's retention-cleanup.json -- that workflow is now superseded by this service).
 RETENTION_MONTHS = 12

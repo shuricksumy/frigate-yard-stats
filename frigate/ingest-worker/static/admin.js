@@ -129,6 +129,17 @@ function adminApp() {
     generatingReport: false,
     reportError: "",
 
+    // AI report card -- POST /reports/scheduled/preview (scheduled_reports.py).
+    aiReportConfig: null,
+    aiReportFrame: "h:24",
+    aiReportCamera: "*",
+    aiReportGroup: "all",
+    aiReportSend: false,
+    generatingAiReport: false,
+    aiReportError: "",
+    aiReportResult: "",
+    aiReportResultMeta: "",
+
     fmtBytes,
     fmtNum,
 
@@ -246,6 +257,59 @@ function adminApp() {
         // without needing an env var edit -- same reasoning GET /cameras already documents for
         // the report UI's own Camera filter.
         this._get("/cameras").then((d) => { this.cameras = d.cameras || []; }).catch(() => {});
+      }
+      this._get("/reports/scheduled").then((d) => { this.aiReportConfig = d; }).catch(() => {});
+    },
+
+    aiReportGroups() {
+      const groups = (this.aiReportConfig && this.aiReportConfig.groups) || [];
+      const list = groups.map((g) => ({
+        key: g.key,
+        label: g.key === "all"
+          ? (g.exclude_object_types ? "All types except " + g.exclude_object_types.join(", ") : "All types")
+          : g.object_types.join(", "),
+      }));
+      // No schedules configured at all -- the backend still serves an "all" report.
+      return list.length ? list : [{ key: "all", label: "All types" }];
+    },
+
+    aiReportSchedules() {
+      const groups = (this.aiReportConfig && this.aiReportConfig.groups) || [];
+      const group = groups.find((g) => g.key === this.aiReportGroup);
+      return group ? group.schedules : [];
+    },
+
+    async generateAiReport() {
+      this.generatingAiReport = true;
+      this.aiReportError = "";
+      this.aiReportResult = "";
+      try {
+        const params = new URLSearchParams({
+          camera: this.aiReportCamera, group: this.aiReportGroup, send: String(this.aiReportSend),
+        });
+        const [kind, value] = this.aiReportFrame.split(":");
+        if (kind === "s" && this.aiReportSchedules().some((s) => s.name === value)) {
+          params.set("schedule", value);
+        } else {
+          params.set("hours", kind === "h" ? value : "24");
+        }
+        const r = await fetch(apiUrl("/reports/scheduled/preview?" + params), {
+          method: "POST", headers: this._headers(),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+        // The text is Telegram HTML (the LLM's own text already escaped server-side, plus a
+        // <b>/<i> header) -- render it the way Telegram would, newlines as line breaks.
+        this.aiReportResult = (d.text || "").replace(/\n/g, "<br>");
+        let meta = "Window: " + new Date(d.window_start).toLocaleString() + " – " + new Date(d.window_end).toLocaleString();
+        if (this.aiReportSend) {
+          meta += d.telegram_message_id ? " · sent to Telegram" : " · Telegram send FAILED (check bot token/chat id)";
+        }
+        this.aiReportResultMeta = meta;
+      } catch (e) {
+        this.aiReportError = "Failed: " + e.message;
+      } finally {
+        this.generatingAiReport = false;
       }
     },
 

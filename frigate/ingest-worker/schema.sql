@@ -263,3 +263,29 @@ CREATE INDEX IF NOT EXISTS idx_sightings_description_tsv ON yard_stats.sightings
 ALTER TABLE yard_stats.visit_summaries ADD COLUMN IF NOT EXISTS summary_tsv tsvector
   GENERATED ALWAYS AS (to_tsvector('english', coalesce(summary, ''))) STORED;
 CREATE INDEX IF NOT EXISTS idx_visit_summaries_summary_tsv ON yard_stats.visit_summaries USING gin (summary_tsv);
+
+-- Scheduled Telegram reports (scheduled_reports.py) -- one row per report actually generated: a
+-- (report group, schedule, camera, window) combination. The UNIQUE key is what makes sending
+-- exactly-once across restarts and overlapping poll ticks: a report is "claimed" by inserting its
+-- row (db.claim_scheduled_report, INSERT ... ON CONFLICT), so a second attempt for the same window
+-- finds the row instead of generating a duplicate. Same status shape as every queue stage.
+-- group_key names which object types the report covers ("all" = every type on the defaults:
+-- schedule/prompt, or e.g. "person" / "car+truck" for types with their own); camera is '*' for a
+-- report that spans every camera (per_camera: false).
+CREATE TABLE IF NOT EXISTS yard_stats.scheduled_reports (
+  id SERIAL PRIMARY KEY,
+  group_key TEXT NOT NULL,
+  schedule_name TEXT NOT NULL,
+  camera TEXT NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  window_end TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'processing'
+    CHECK (status IN ('processing', 'retry', 'failed', 'done', 'skipped')),
+  status_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  report_text TEXT,
+  telegram_message_id BIGINT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (group_key, schedule_name, camera, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_reports_created ON yard_stats.scheduled_reports (created_at DESC);

@@ -145,6 +145,20 @@ def max_video_post_padding_seconds(profile: dict | None) -> float:
     return max(0.0, *(float(v or 0) for v in values))
 
 
+def report_schedules(profile: dict | None, object_label: str | None) -> list:
+    # Scheduled Telegram reports (scheduled_reports.py) -- a list of {name, start, end, send_at,
+    # ...} entries, same two-tier resolution as every setting here: an object type can carry its
+    # own list (or [] to be left out of reports entirely), otherwise it inherits defaults:'s.
+    # Hardcoded fallback: [] (no reports). Validation lives in scheduled_reports.py.
+    return _resolve(profile, object_label, "report_schedules", None) or []
+
+
+def report_prompt(profile: dict | None, object_label: str | None) -> str:
+    # The LLM instruction for a scheduled report covering this object type -- same tiers as
+    # report_schedules. Types that resolve to identical schedules AND prompt share one report.
+    return _resolve(profile, object_label, "report_prompt", None) or config.REPORT_DEFAULT_PROMPT
+
+
 def ai_image_max_dimension(profile: dict | None, object_label: str | None) -> int:
     # The AI-facing (and DB-stored) image size -- a downscale of the same full-resolution crop
     # crop.crop_event always builds. Per-object-type resolvable since a plate-heavy vehicle prompt

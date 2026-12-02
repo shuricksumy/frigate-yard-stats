@@ -139,3 +139,30 @@ def send_visit_video(
     if effective_mode not in ("video", "all"):
         return False
     return _post_video(content, filename, caption, reply_to_message_id)
+
+
+# Telegram's hard limit for one sendMessage text.
+TELEGRAM_MAX_MESSAGE_CHARS = 4096
+
+
+def send_text(text: str) -> int | None:
+    """Plain HTML text message (scheduled reports -- scheduled_reports.py). Not gated by any
+    TELEGRAM_*_MODE: a report is only ever configured on purpose, via profiles.yaml's
+    report_schedules. Truncates to Telegram's 4096-character limit. Returns the message_id, or
+    None on any failure (including no bot token/chat configured). Never raises."""
+    if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
+        logger.warning("Telegram send_text skipped: TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID not configured")
+        return None
+    if len(text) > TELEGRAM_MAX_MESSAGE_CHARS:
+        text = text[: TELEGRAM_MAX_MESSAGE_CHARS - 1] + "\u2026"
+    try:
+        resp = requests.post(
+            f"{config.TELEGRAM_API_BASE_URL}/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage",
+            data={"chat_id": config.TELEGRAM_CHAT_ID, "parse_mode": "HTML", "text": text},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        return (resp.json().get("result") or {}).get("message_id")
+    except Exception:
+        logger.warning("Telegram sendMessage failed", exc_info=True)
+        return None

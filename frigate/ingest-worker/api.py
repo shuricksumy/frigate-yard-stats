@@ -16,7 +16,9 @@ import llm
 import mqtt_ingest
 import profile_config
 import report
+import scheduled_reports
 import schemas
+import telegram
 import video
 from auth import require_api_key, require_api_key_header_or_query
 
@@ -477,6 +479,36 @@ def generate_report(
     still available via the report's click-to-enlarge lightbox, embedded once, not twice."""
     resolved_start, resolved_end = _resolve_window(start, end, hours)
     return report.generate_report(resolved_start, resolved_end, source, include_image, object_label)
+
+
+@app.get("/reports/scheduled", tags=["reports"], dependencies=[Depends(require_api_key)])
+def get_scheduled_reports(limit: int = Query(20, ge=1, le=200)):
+    """How profiles.yaml's scheduled-report settings were resolved (report groups per object type,
+    each schedule's last window and next send time) plus the most recent generated reports."""
+    return {**scheduled_reports.describe(_profile), "recent": db.list_scheduled_reports(limit)}
+
+
+@app.post("/reports/scheduled/preview", tags=["reports"], dependencies=[Depends(require_api_key)])
+def preview_scheduled_report(
+    camera: str = Query(scheduled_reports.ALL_CAMERAS, description="Camera name, or '*' (default) for one report across every camera"),
+    schedule: str | None = Query(None, description="Schedule name (e.g. 'night') -- report that schedule's most recent window. Omit to use `hours` instead."),
+    hours: float = Query(24, gt=0, le=24 * 31, description="When no schedule is given: report the last N hours, ending now"),
+    group: str = Query(scheduled_reports.ALL_GROUP_KEY, description="Report group key from GET /reports/scheduled ('all', or e.g. 'person' / 'car+truck') -- picks the object types and prompt"),
+    send: bool = Query(False, description="Also send the result to Telegram. Never recorded, so it doesn't stop the real scheduled send."),
+):
+    """Generates a report on demand -- a schedule's most recent window, or the last N hours --
+    for trying out a prompt or getting a report right now. Backs the admin page's "Generate
+    report" button. Works even when reports aren't enabled/scheduled (uses the defaults: prompt).
+    Always produces text (even for an empty window)."""
+    try:
+        result = scheduled_reports.preview(_profile, group, camera, schedule_name=schedule, hours=hours)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0]))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Report generation failed: {exc}")
+    if send:
+        result["telegram_message_id"] = telegram.send_text(result["text"])
+    return result
 
 
 @app.post("/ai-queue/claim", response_model=schemas.ClaimResponse, tags=["ai-queue"], dependencies=[Depends(require_api_key)])
