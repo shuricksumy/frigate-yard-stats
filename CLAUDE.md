@@ -250,8 +250,8 @@ are actually enforced.
 There is exactly one AI-analysis result shape in this project: `yard_stats.sightings`
 (`raw_event_id`, `object_label`, `description`, `embedding`, `created_at`) for the events stage.
 (`yard_stats.visit_sightings`, same shape but keyed by `visit_id`, used to back a second "alerts"
-AI stage -- that stage has since been removed entirely; the table remains in schema, unwritten and
-unread, per the deprecation precedent described under "Alert AI stage" below.) `sightings` has no
+AI stage -- that stage has since been removed entirely, and the table itself has now been dropped
+too; see "Alert AI stage" below.) `sightings` has no
 single structured column beyond `object_label` (the Frigate label the row came from, e.g.
 `car`/`truck`/`person`/`dog`) -- `description` is always plain free text, whatever the VLM said in
 response to that label's `profiles.yaml` prompt. There is no `vehicle_sightings`/`person_sightings`
@@ -756,14 +756,21 @@ Briefly, in the order they happened:
    UI" below). Superseded by `raw_events.image_path`/`STORE_EVENT_IMAGES`/`event_images.py` (see
    "Cropping" below) for per-event full-resolution persistence.
 
-**Schema migration note, same precedent as the grid/GIF removal above**: `visits.alert_ai_status`/
-`alert_ai_status_changed_at`/`alert_ai_attempt_count`/`alert_image_paths`,
-`yard_stats.visit_sightings`, and `idx_visits_alert_ai_status` all remain in `schema.sql`, unwritten
-and unread by any code path -- dropping them is a separate, later migration (explicit backup via
-`backup-postgres-projects.sh` plus explicit confirmation first, since it destroys real historical
-data permanently), not bundled with the removal itself. `visits.crop_image_base64`/
-`preview_gif_base64`/`thumb_crop_status`/`thumb_crop_status_changed_at`/`thumb_crop_attempt_count`
-and `idx_visits_thumb_crop_status` (from step 2 above) remain for the identical reason.
+**Schema migration note -- now done**: the removal itself deliberately left `visits.alert_ai_status`/
+`alert_ai_status_changed_at`/`alert_ai_attempt_count`/`alert_image_paths`, `yard_stats.visit_sightings`
+and `idx_visits_alert_ai_status` (plus the step-2 grid/GIF leftovers `visits.crop_image_base64`/
+`preview_gif_base64`/`thumb_crop_*` and `idx_visits_thumb_crop_status`) in place, unwritten and
+unread, so dropping them could be its own explicitly-confirmed step. That step has since happened:
+`schema.sql` now `ALTER TABLE visits DROP COLUMN IF EXISTS ...` for all of them and `DROP TABLE IF
+EXISTS visit_sightings` (idempotent, a no-op on every startup after the first), and every code path
+that still counted/purged/backfilled them was removed (admin counts, retention's courtesy
+`alert_image_paths` file cleanup, the dead `visit_sightings` embedding-backfill loop). Back up with
+`backup-postgres-projects.sh` before deploying a pre-drop database onto it -- the data is gone
+after. Found while doing it: `_ensure_embedding_dimension`, `get_vector_index_status` and
+`reindex_vector_indexes` all covered `visit_sightings` but **not** `visit_summaries` -- so an
+`EMBEDDING_DIMENSIONS` change would never have widened `visit_summaries.embedding` (every later
+visit-summary embedding insert failing on a dimension mismatch), and its HNSW index was invisible to
+the admin dashboard's health/reindex. All three now cover `sightings` + `visit_summaries`.
 
 ### Visit summary stage (`visit_summary_worker.py`) -- a synthesized text summary of a whole visit
 
@@ -863,6 +870,54 @@ old per-image alert analysis did. `ai_worker.run_embedding_backfill` gained a th
 (`visit_summaries_processed`/`visit_summaries_updated`) alongside the existing `sightings`/
 `visit_sightings` ones -- the `visit_sightings` loop itself is left in place as harmless dead code,
 same "deprecated, not removed" stance the rest of that table's plumbing already takes.
+
+### Scheduled Telegram reports (`scheduled_reports.py`) -- per-camera summaries on a schedule
+
+A fourth LLM caller, text-only like the visit summary stage: for each configured time window
+(e.g. night 21:00-07:00 sent at 07:30, day 07:00-21:00 sent at 21:30) it builds a plain-text log
+for one camera -- per-type `raw_events` counts plus every AI-described sighting in the window,
+chronological, in local time (`db.get_report_activity`, half-open `[start, end)` on `start_ts` so
+back-to-back windows never double-count) -- and asks the LLM for a short summary that calls out
+anything unusual, then sends it with `telegram.send_text` (HTML-escaped, truncated to Telegram's
+4096 chars). Not gated by `TELEGRAM_*_MODE` -- a report only exists if configured on purpose.
+
+**Configured per object type, like every other per-type setting** -- deliberately, per explicit
+request: `report_schedules` (a list of up to `config.REPORT_MAX_SCHEDULES` = 5 `{name, start, end,
+send_at}` entries, optional `title`/`per_camera`/`cameras`/`send_when_empty`) and `report_prompt`
+resolve through `profile_config.py`'s usual two tiers (`object_types.<label>`, then `defaults:`;
+hardcoded fallback: no schedules, `config.REPORT_DEFAULT_PROMPT`). `build_report_groups` turns that
+into report *groups*: every type whose resolved (schedules, prompt) equals the `defaults:` tier's
+joins the `"all"` group, expressed as an **exclude**-list of the types that differ -- the same
+include-or-exclude reasoning as `store_video_events_claim_filter`, so a label `profiles.yaml` never
+mentions is still reported; types with their own config are grouped with any other type that
+resolves identically (e.g. `car`/`truck` sharing a YAML anchor -> group `"car+truck"`), as an
+include-list. `report_schedules: []` on a type opts it out (a group with no schedules is dropped).
+Only the engine is a top-level block: `reports:` (`enabled`, `timezone` -- IANA, default `$TZ` then
+UTC; `tzdata` is in requirements.txt since the slim image ships no zoneinfo -- the same
+`provider`/`chat_path`/`model`/`max_tokens` dispatch as `visit_summary`, plus `max_attempts`,
+`max_delay_minutes`, `max_input_lines`, `poll_interval_seconds`, `stale_minutes`).
+
+**Scheduling is stateless except for `yard_stats.scheduled_reports`.** Each tick (60s),
+`resolve_window` computes per schedule the most recent `send_at` <= now (local wall-clock, so DST
+shifts a window's length, never its local times) and the most recent `[start, end)` span that
+ended at or before it (`start == end` = 24h). If that send moment is within `max_delay_minutes`,
+each camera's report is claimed via `db.claim_scheduled_report` -- an `INSERT ... ON CONFLICT` on
+the table's UNIQUE `(group_key, schedule_name, camera, window_start)` that only returns a row for a
+brand-new window, a `retry`, or a `processing` row stale for `stale_minutes`. That single statement
+is the whole exactly-once mechanism (restarts, overlapping ticks) and the catch-up mechanism (a
+container down at `send_at` still sends on startup, within the delay) -- no separate reap step.
+The generated text is saved before sending (`set_scheduled_report_text`), so a Telegram failure
+retries only the send, never the LLM call. A window with no events at all is marked `skipped`
+without an LLM call unless the schedule sets `send_when_empty`. Over `max_input_lines` sightings are
+sampled evenly across the window rather than truncated, so a busy evening can't hide the night.
+Rows follow `RETENTION_MONTHS` (`run_retention_cleanup`).
+
+`GET /reports/scheduled` returns the resolved groups/schedules (last window, next send) plus recent
+rows; `POST /reports/scheduled/preview?camera=&group=&schedule=|hours=&send=` generates a report on
+demand -- a schedule's most recent window, or the last N hours (default 24, camera `*` = all) --
+never recorded, so it can't suppress the real send. Works with no schedules/`enabled: false` too
+(an implicit "all" group with the `defaults:` prompt). Backs the admin dashboard's **AI report**
+card (time-frame/camera/group selectors, "Also send to Telegram", inline result, recent sends).
 
 ### Cloud VLM providers (OpenAI / Claude) as an alternative to `llama_slot_proxy`
 
@@ -1084,8 +1139,9 @@ any kind.)
 
 `STORE_VIDEO_EVENTS=true` turns on the third queue stage (`video_status`) and its poll loop thread
 (`video_worker.py`/`video.py`). Frigate is often still finalizing the recording segment when the
-`end` event fires, so a freshly claimed row waits `VIDEO_INITIAL_WAIT_SECONDS` before the first
-download attempt; the clip is fetched from Frigate's own
+`end` event fires, so a fresh row only becomes claimable `VIDEO_INITIAL_WAIT_SECONDS` after its crop
+finished (and only once the clip's post-padding tail has actually been recorded) -- see "Readiness
+waits are claim-time gates" below; the clip is fetched from Frigate's own
 `/api/{camera}/start/{start_ts-pre}/end/{end_ts+post}/clip.mp4` endpoint (not the event-id endpoint
 `crop.py` uses; `pre`/`post` are `video_pre_padding_seconds`/`video_post_padding_seconds`,
 per-object-type resolvable via `profile_config.py`, hardcoded fallback 5s each -- the same window
@@ -1206,6 +1262,28 @@ flow's video reply threads onto its earlier photo. `STORE_VIDEO_ALERTS` and `TEL
 are otherwise fully independent (one can be on
 without the other; a visit clip download failure/retry never blocks or delays the summary
 message, and vice versa) -- this reply-threading is the one place they connect.
+
+#### Readiness waits are claim-time gates, not in-thread sleeps
+
+`CROP_INITIAL_WAIT_SECONDS`/`VIDEO_INITIAL_WAIT_SECONDS`/`VIDEO_RETRY_WAIT_SECONDS` used to be
+`time.sleep()` calls inside `crop_worker`/`video_worker`/`alert_video_worker` -- once per claimed
+row (initial head start) and once per failure (retry wait). Each worker is a single thread working
+its batch sequentially, so a batch of N fresh rows idled N x the wait before the last one was even
+attempted, and every failure stalled the next row too. The waits now live in the claim SQL instead:
+`db.claim_next_batch` only returns a `new` row whose `created_at` is at least
+`CROP_INITIAL_WAIT_SECONDS` old (`retry` rows never waited and still don't);
+`claim_video_batch`/`claim_visit_video_batch` share `db._video_ready_clause` -- a `new` row is
+claimable once `VIDEO_INITIAL_WAIT_SECONDS` have passed since BOTH its anchor (crop completion,
+`crop_status_changed_at`, for an event; the visit row's `created_at` for a visit) and
+`end_ts + post_padding_seconds`, and a `retry` row once `VIDEO_RETRY_WAIT_SECONDS` have passed since
+`video_status_changed_at`. A not-ready row simply isn't claimed this tick. The `end_ts +
+post_padding` term is new, not a port of the old sleep: with `video_post_padding_seconds` raised
+(e.g. 30s), the old fixed wait could request a clip whose tail Frigate hadn't recorded yet. The
+claim query can't resolve a per-row type override, so the workers pass
+`profile_config.max_video_post_padding_seconds` (the largest value any type resolves to) --
+conservative, never too early. `tests/conftest.py` zeroes all three waits suite-wide (almost every
+DB test claims a row it inserted the same instant); `tests/test_claim_readiness_gate.py` tests the
+gates themselves with explicit values.
 
 #### `TELEGRAM_API_BASE_URL` -- optional self-hosted Local Bot API server
 
@@ -1509,10 +1587,10 @@ content-dependent choice, which is exactly why using Frigate's own already-rende
 is more reliable than approximating it via a seek.
 
 `CROP_INITIAL_WAIT_SECONDS` (default 5s, same idea as `VIDEO_INITIAL_WAIT_SECONDS`) gives Frigate a
-head start to finalize the event before the *first* crop attempt on a freshly claimed row --
-confirmed in production that even an ordinary short event's crop can fail this way if attempted
-immediately after the "end" MQTT message. Only applies once per row (`crop_attempt_count == 0`), not
-on every retry pass. This still applies regardless of the snapshot-only change above -- Frigate's
+head start to finalize the event before the *first* crop attempt -- confirmed in production that
+even an ordinary short event's crop can fail this way if attempted immediately after the "end" MQTT
+message. Enforced at claim time (`db.claim_next_batch` only hands back a `new` row at least this
+old; `retry` rows are never delayed) -- see "Readiness waits are claim-time gates" below. This still applies regardless of the snapshot-only change above -- Frigate's
 own snapshot endpoint can equally 404/error if hit before the event has genuinely settled.
 
 ### Visit preview (removed) -- a composite grid + animated GIF, superseded then removed entirely
@@ -1536,8 +1614,8 @@ four independent per-moment requests, each with its own small padding window, so
 moment didn't fail the whole grid).
 
 **This whole feature has been removed** -- schema/DB/GET-endpoint/web-UI/Telegram/report
-references are gone (the columns/index remain unwritten in `schema.sql` for now, see the
-schema-migration note under "Alert AI stage" above) -- superseded first by the alert stage
+references are gone (the columns/index have since been dropped too, see the schema-migration note
+under "Alert AI stage" above) -- superseded first by the alert stage
 gathering genuinely high-resolution *per-event* crops directly at analysis time, and later by
 removing the alert stage itself entirely once the events stage's own crop became a full-resolution
 capture for every event (see "Alert AI stage" above for the full sequence). The fixed 4-percentage
@@ -1864,6 +1942,20 @@ regardless of how the embedding model itself scores it. This priority now also a
 had no keyword-fallback protection whatsoever, since the OR-clause widening only ever existed
 inside the `max_distance is not None` branch.
 
+**Update: the keyword fallback is now Postgres full-text search, not a regex.** The `~* '\yword\y'`
+fallback (Bug 3's fix) could use no index (every Search request scanned every description) and
+treated a multi-word query as one exact adjacent phrase ("police car" missed "a police patrol
+vehicle ... dark blue car"). Replaced with a generated, STORED, GIN-indexed `tsvector` column
+(`sightings.description_tsv`/`visit_summaries.summary_tsv`, `to_tsvector('english', ...)`) matched
+against `websearch_to_tsquery('english', query)`: whole words with stemming (dogs -> dog; "cat"
+still never matches indication/location), words match anywhere, `"quoted"` = exact phrase, a
+stop-word-only query matches nothing. Each row now carries `keyword_match` (shown as a badge in the
+UI) and ordering is `keyword_match DESC, distance ASC NULLS LAST` -- Bug 4's guarantee unchanged. A
+keyword match no longer requires an embedding either (`distance` is then NULL), so a sighting whose
+embed call failed is still findable by its words. `GET /events`'/`GET /visits`' own `q` filter
+deliberately stays a substring `ILIKE` -- whole-word matching would break partial plate searches
+("10MO" for "10MO407"). `semantic_search_sightings` (n8n's `/search/semantic`) is untouched.
+
 ### Prompt-echo in `person`/`dog` sightings -- a missing anti-narration instruction
 
 Found the same way -- directly querying production `sightings`/`visit_sightings` for suspicious
@@ -2101,12 +2193,8 @@ why `camera` (unlike `object_label`) also scopes visits.
   `raw_events` det_ids Frigate's own tracker considers the same real-world activity. Populated by
   `db.record_visit`; cross-camera merging is not yet implemented (see above). Carries `thumb_time`
   (Frigate's own review "best frame" timestamp, informational only -- not read by any code path).
-  `crop_image_base64`/`preview_gif_base64`/`thumb_crop_status`/`thumb_crop_status_changed_at`/
-  `thumb_crop_attempt_count` and `alert_ai_status`/`alert_ai_status_changed_at`/
-  `alert_ai_attempt_count`/`alert_image_paths` all remain in the schema but are unwritten/unread by
-  any code path -- these backed a now-removed visit-level composite-grid/GIF preview stage and then
-  a now-also-removed alert AI stage that superseded it (see "Alert AI stage" above); dropping these
-  columns is a deferred, separate migration. `summary_status`/`summary_status_changed_at`/
+  The removed grid/GIF preview and alert AI stages' columns have been dropped (see "Alert AI
+  stage" above). `summary_status`/`summary_status_changed_at`/
   `summary_attempt_count` are this visit's own visit-summary-stage queue state (see "Visit summary
   stage" above), entirely independent of any linked raw_event's `ai_status`.
 - `sightings` — one row per AI-analyzed event, **any** object label (`object_label`, straight from
@@ -2118,16 +2206,16 @@ why `camera` (unlike `object_label`) also scopes visits.
   of what a given label's prompt asks about, but there's no dedicated cross-check column against
   it anymore. Also carries a nullable `embedding vector(N)` (pgvector, N = `EMBEDDING_DIMENSIONS`)
   for `POST /search/semantic` -- see "Semantic search and the Q&A agent" above.
-- `visit_sightings` — same universal shape as `sightings` but keyed by `visit_id` instead of
-  `raw_event_id`. Backed the now-removed alert AI stage (see "Alert AI stage" above) -- remains in
-  the schema, unwritten and unread by any code path, same deprecation precedent as the `visits`
-  columns above.
 - `visit_summaries` — one row per visit-summary-analyzed visit (`visit_summary_worker.py`, see
   "Visit summary stage" above), a synthesized text summary built from all of that visit's own
   already-produced per-event `sightings`, not a second image-analysis pass the way the now-removed
-  `visit_sightings` above was. No `object_label` column -- a whole-visit summary isn't tied to one
-  type. Carries its own nullable `embedding vector(N)` + HNSW index for the Search tab/`q` filter,
-  same shape as `sightings`/`visit_sightings`.
+  (since dropped) `visit_sightings` was. No `object_label` column -- a whole-visit summary isn't
+  tied to one type. Carries its own nullable `embedding vector(N)` + HNSW index for the Search
+  tab/`q` filter, same shape as `sightings`. Both carry a generated, GIN-indexed `tsvector`
+  (`description_tsv`/`summary_tsv`) for the Search tab's keyword matching.
+- `scheduled_reports` — one row per scheduled Telegram report window actually generated (see
+  "Scheduled Telegram reports" above); its UNIQUE `(group_key, schedule_name, camera,
+  window_start)` key is what makes each send exactly-once.
 
 ### Prerequisites this plan assumes
 

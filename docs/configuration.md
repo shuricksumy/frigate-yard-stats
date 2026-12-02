@@ -95,6 +95,12 @@ knobs with no per-object-type meaning (see "Per-object-type overrides" below) �
 - `max_attempts` (default `3`) — how many failures before an event is given up on (marked
   `failed`, not retried further).
 - `poll_interval_seconds` (default `5`) — how often the crop poll loop checks for new work.
+- `crop_initial_wait_seconds` (default `5`), `video_initial_wait_seconds` (default `10`),
+  `video_retry_wait_seconds` (default `5`) — how long a fresh (or just-failed) event waits before
+  it's eligible to be picked up, giving Frigate time to finalize its snapshot/recording. These are
+  enforced when work is *claimed*, not by pausing the worker, so a batch of new events never
+  stalls the queue. The video stage additionally waits until the clip's whole post-padding tail
+  (`video_post_padding_seconds`, the largest across your types) has actually been recorded.
 
 ## Video storage
 
@@ -295,6 +301,8 @@ currently being processed:
 
 - `telegram_events_mode` / `telegram_alerts_mode`
 - `ai_events_stage_enabled`
+- `report_schedules` / `report_prompt` — scheduled Telegram reports; see "Scheduled Telegram
+  reports" below.
 - `min_event_duration_seconds` — a tracked-object lifecycle shorter than this is filtered at
   ingest time (`mqtt_ingest.py`), never written to `raw_events` at all — no crop/video/AI/
   Telegram/disk cost either, since there's no row for any later stage to claim. Built after
@@ -435,6 +443,14 @@ param the UI itself doesn't expose). Same `LLAMA_PROXY_BASE_URL`/`LLAMA_PROXY_EM
 requirement as the backfill endpoint above — a 502 response means that backend is unreachable or
 misconfigured, surfaced in the UI as an error banner rather than a silent empty result.
 
+Results that literally contain the query words always rank first (shown with a **keyword**
+badge), ahead of purely semantic matches, and get past the Precision cutoff. Keyword matching is
+Postgres full-text search: whole words with English stemming ("dogs" finds "dog", "cat" never
+matches "location"), several words match anywhere in the description, and `"quoted text"` means
+an exact phrase. A keyword match is found even for a sighting that has no embedding yet. (The
+Events/Visits tabs' own search box is still a plain substring match, so partial plates like
+`10MO` keep working there.)
+
 ## Internal AI stage
 
 Configured in `profiles.yaml` (not `.env` — see "Per-object-type overrides" below) and off by
@@ -534,6 +550,58 @@ whatever sightings the others produced. If a failed event is later requeued (the
 "Requeue failed" button) and succeeds, the visit's already-computed summary is automatically
 invalidated and recomputed from the fuller set on the stage's next poll — overriding the stale
 result. Nothing to configure for this; it's automatic.
+
+## Scheduled Telegram reports
+
+A short, LLM-written report per camera for a time window you choose, sent to the same Telegram
+chat as everything else — e.g. a **night report** at 07:30 covering 21:00–07:00 and a **day
+report** at 21:30 covering 07:00–21:00. Each one summarizes the period and calls out anything
+unusual, written from the AI sighting descriptions plus per-type event counts for that window.
+
+What gets reported, and when, is per object type, like every other setting in `profiles.yaml`:
+
+```yaml
+defaults:
+  report_schedules:              # up to 5
+    - {name: night, start: "21:00", end: "07:00", send_at: "07:30"}
+    - {name: day,   start: "07:00", end: "21:00", send_at: "21:30"}
+  report_prompt: >-
+    Summarize the period in one or two sentences, then list anything unusual.
+object_types:
+  person:
+    report_prompt: >-           # people get their own report, same schedules
+      List each person seen, with time, clothing and what they did. Flag anyone at night.
+  dog:
+    report_schedules: []         # no reports about dogs
+reports:                         # engine settings
+  enabled: true
+  timezone: Europe/Berlin        # IANA zone the times above are in (default: $TZ, else UTC)
+  provider: llama_proxy          # or openai / anthropic, same keys as visit_summary
+  chat_path: /your-slot/v1/chat/completions
+```
+
+- Types that resolve to the **same** schedules and prompt share one report (everything on the
+  `defaults:` ones is the "all" group, including labels `profiles.yaml` never mentions). A type
+  with its own `report_schedules` and/or `report_prompt` gets a separate message.
+- One message per report group, schedule and camera. Optional schedule keys: `title`,
+  `per_camera: false` (one report across every camera), `cameras: [...]` (only these), and
+  `send_when_empty: true` (otherwise a window with no activity sends nothing).
+- Each window is sent exactly once (`yard_stats.scheduled_reports`). If the container was down at
+  `send_at`, the report still goes out when it's back, within `max_delay_minutes` (default 120).
+  A failed LLM call or send is retried up to `max_attempts`.
+- Long, busy windows are sampled evenly down to `max_input_lines` (default 300) sightings, so the
+  prompt stays bounded.
+- Not gated by `telegram_*_mode` — only needs `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`.
+
+To get a report right now, use the admin dashboard's **AI report** card (`/ui/admin`): pick a time
+frame (last 1–24 hours, or a schedule's last window), a camera (or all cameras), optionally tick
+"Also send to Telegram", and click **Generate report** — the text shows on the page. It works even
+with `reports.enabled: false` or no schedules (it then uses the `defaults:` prompt). The same card
+lists recent scheduled sends. Or call the API directly from Swagger UI (`/docs`):
+`POST /reports/scheduled/preview?schedule=night&camera=<camera>` generates the most recent window
+now (add `&send=true` to also post it to Telegram — never recorded, so the real send still
+happens). `GET /reports/scheduled` shows how your `profiles.yaml` was resolved (groups, each
+schedule's last window and next send) and the most recent reports.
 
 ## Hosted VLM providers (OpenAI / Claude)
 
