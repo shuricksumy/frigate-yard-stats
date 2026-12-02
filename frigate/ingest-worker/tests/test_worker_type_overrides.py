@@ -147,7 +147,7 @@ def test_video_worker_run_once_passes_resolved_object_types_to_claim(monkeypatch
     monkeypatch.setattr(video_worker.db, "count_video_in_progress", lambda: 0)
     captured = {}
 
-    def fake_claim(limit, max_age_hours=None, object_types=None, exclude_object_types=None):
+    def fake_claim(limit, max_age_hours=None, object_types=None, exclude_object_types=None, **_):
         captured["object_types"] = object_types
         captured["exclude_object_types"] = exclude_object_types
         return []
@@ -179,7 +179,7 @@ def test_alert_video_worker_run_once_passes_resolved_object_types_to_claim(monke
     monkeypatch.setattr(alert_video_worker.db, "count_visit_video_in_progress", lambda: 0)
     captured = {}
 
-    def fake_claim(limit, max_age_hours=None, object_types=None, exclude_object_types=None):
+    def fake_claim(limit, max_age_hours=None, object_types=None, exclude_object_types=None, **_):
         captured["object_types"] = object_types
         captured["exclude_object_types"] = exclude_object_types
         return []

@@ -1,5 +1,4 @@
 import logging
-import time
 
 import config
 import db
@@ -14,10 +13,8 @@ logger = logging.getLogger(__name__)
 
 def process_claimed_visit(visit: dict, profile: dict | None = None) -> None:
     visit_id = visit["id"]
-    # Same head-start reasoning as video_worker.process_claimed_event -- Frigate may still be
-    # finalizing the recording segment right after the review closes.
-    if visit.get("video_attempt_count", 0) == 0:
-        time.sleep(config.VIDEO_INITIAL_WAIT_SECONDS)
+    # No head-start/retry sleeps -- enforced at claim time by db.claim_visit_video_batch, same as
+    # video_worker.process_claimed_event.
 
     # Resolved against the representative event's own single object label, same convention as
     # mqtt_ingest.py/visit_thumb_worker.py -- needed up front for both the store-enabled check
@@ -85,8 +82,6 @@ def process_claimed_visit(visit: dict, profile: dict | None = None) -> None:
             visit_id, visit.get("video_attempt_count", 0) + 1, config.VIDEO_MAX_ATTEMPTS,
         )
         db.mark_visit_video_retry_or_failed(visit_id, config.VIDEO_MAX_ATTEMPTS)
-        if visit.get("video_attempt_count", 0) + 1 < config.VIDEO_MAX_ATTEMPTS:
-            time.sleep(config.VIDEO_RETRY_WAIT_SECONDS)
 
 
 def run_once(profile: dict | None = None) -> None:
@@ -107,6 +102,7 @@ def run_once(profile: dict | None = None) -> None:
     for visit in db.claim_visit_video_batch(
         available_capacity, config.VIDEO_MAX_AGE_HOURS,
         object_types=object_types, exclude_object_types=exclude_object_types,
+        post_padding_seconds=profile_config.max_video_post_padding_seconds(profile),
     ):
         process_claimed_visit(visit, profile)
 

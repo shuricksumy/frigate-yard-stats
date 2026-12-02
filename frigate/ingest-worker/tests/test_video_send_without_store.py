@@ -59,7 +59,6 @@ def test_storage_off_telegram_send_failure_goes_to_retry(monkeypatch):
     ))
     monkeypatch.setattr(video_worker.db, "mark_video_done", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("should not mark done when the send failed and nothing was stored")))
-    monkeypatch.setattr(video_worker.time, "sleep", lambda *_: None)
 
     row = {"id": 8, "objects": "car", "video_attempt_count": 1, "det_id": "d1"}
     video_worker.process_claimed_event(row, profile=None)
@@ -147,7 +146,6 @@ def test_visit_storage_off_telegram_send_failure_goes_to_retry(monkeypatch):
     ))
     monkeypatch.setattr(alert_video_worker.db, "mark_visit_video_done", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("should not mark done when the send failed and nothing was stored")))
-    monkeypatch.setattr(alert_video_worker.time, "sleep", lambda *_: None)
 
     visit = {"id": 43, "start_ts": "2026-01-01T00:00:00", "end_ts": "2026-01-01T00:01:00", "cameras": "outside", "objects": "car", "video_attempt_count": 1}
     alert_video_worker.process_claimed_visit(visit, profile=None)

@@ -819,6 +819,29 @@ def count_events_for_visit(visit_id: int) -> int:
     return rows[0]["c"] if rows else 0
 
 
+def _video_ready_clause(
+    status_col: str,
+    changed_at_col: str,
+    new_anchor_sql: str,
+    initial_wait_seconds: float | None,
+    retry_wait_seconds: float | None,
+    post_padding_seconds: float,
+) -> tuple[str, list]:
+    # Shared by claim_video_batch/claim_visit_video_batch -- see either one's comment.
+    # new_anchor_sql contains exactly one %s (the post-padding seconds).
+    if initial_wait_seconds is None:
+        initial_wait_seconds = config.VIDEO_INITIAL_WAIT_SECONDS
+    if retry_wait_seconds is None:
+        retry_wait_seconds = config.VIDEO_RETRY_WAIT_SECONDS
+    clause = f"""
+        AND (
+            ({status_col} = 'new' AND {new_anchor_sql} <= now() - (%s * interval '1 second'))
+            OR ({status_col} = 'retry' AND {changed_at_col} <= now() - (%s * interval '1 second'))
+        )
+    """
+    return clause, [max(0.0, float(post_padding_seconds or 0)), initial_wait_seconds, retry_wait_seconds]
+
+
 def reap_stale_visit_video_processing() -> None:
     _execute(
         """
@@ -844,6 +867,9 @@ def claim_visit_video_batch(
     max_age_hours: float | None = None,
     object_types: list[str] | None = None,
     exclude_object_types: list[str] | None = None,
+    initial_wait_seconds: float | None = None,
+    retry_wait_seconds: float | None = None,
+    post_padding_seconds: float = 0,
 ) -> list:
     # Mirrors claim_video_batch exactly (CTE form for the same FOR UPDATE SKIP LOCKED reason, and
     # the same newest-first + max_age_hours safety valve), just against visits instead of
@@ -856,10 +882,25 @@ def claim_visit_video_batch(
     # filter the row itself by one label. Only joined in at all when a filter is actually requested,
     # so the unfiltered default case (both None) runs the exact same query as before per-type
     # overrides existed.
+    #
+    # initial_wait_seconds / retry_wait_seconds / post_padding_seconds -- readiness gates enforced
+    # at claim time instead of by sleeping inside the (single-threaded) worker after the claim,
+    # which used to idle once PER ROW (a batch of N fresh rows waited N x VIDEO_INITIAL_WAIT_SECONDS,
+    # and every failure slept VIDEO_RETRY_WAIT_SECONDS before the next row was even looked at).
+    # A not-yet-ready row simply stays 'new'/'retry' until a later poll tick. A 'new' row waits
+    # until initial_wait_seconds have passed since BOTH the visit row's own creation (the review closing) and end_ts + post_padding_seconds
+    # (the clip's own requested tail -- Frigate can't serve footage it hasn't recorded yet, which
+    # matters once video_post_padding_seconds is raised). A 'retry' row waits retry_wait_seconds
+    # since its last failure (video_status_changed_at).
+    ready_clause, ready_params = _video_ready_clause(
+        "v.video_status", "v.video_status_changed_at",
+        "GREATEST(v.created_at, v.end_ts + (%s * interval '1 second'))",
+        initial_wait_seconds, retry_wait_seconds, post_padding_seconds,
+    )
     age_clause = ""
     type_clause = ""
     join_clause = ""
-    params: list = []
+    params: list = list(ready_params)
     if object_types is not None or exclude_object_types is not None:
         join_clause = """
             JOIN LATERAL (
@@ -885,6 +926,7 @@ def claim_visit_video_batch(
             SELECT v.id FROM yard_stats.visits v
             {join_clause}
             WHERE v.video_status IN ('new', 'retry')
+            {ready_clause}
             {type_clause}
             {age_clause}
             ORDER BY v.start_ts DESC
@@ -1103,7 +1145,7 @@ def count_in_progress() -> int:
     return rows[0]["in_progress_count"] if rows else 0
 
 
-def claim_next_batch(limit: int) -> list:
+def claim_next_batch(limit: int, initial_wait_seconds: float | None = None) -> list:
     # FOR UPDATE SKIP LOCKED -- same atomic multi-row claim pattern as n8n's "Claim Next Batch"
     # node, just running in one process instead of possibly-overlapping n8n executions. Ingests
     # every Frigate label (car, truck, person, dog, ...), not just car/person.
@@ -1122,11 +1164,21 @@ def claim_next_batch(limit: int) -> list:
     # rows when the subquery self-references the same table being updated (reproduced: 3 eligible
     # rows, LIMIT 2, claimed all 3). The CTE forms an optimization fence so the claimable-id set is
     # computed exactly once and the outer UPDATE only ever touches those rows.
+    #
+    # initial_wait_seconds -- a 'new' row only becomes claimable once it's at least this old
+    # (CROP_INITIAL_WAIT_SECONDS: Frigate is still finalizing the event's snapshot right after the
+    # "end" message). Enforced here at claim time rather than by sleeping in crop_worker after the
+    # claim -- the old in-thread sleep ran once PER ROW, so a batch of N fresh rows idled N x the
+    # wait before the last one was even attempted. Not-yet-ready rows now just stay 'new' until a
+    # later poll tick. 'retry' rows were never delayed and still aren't.
+    if initial_wait_seconds is None:
+        initial_wait_seconds = config.CROP_INITIAL_WAIT_SECONDS
     return _execute(
         """
         WITH claimable AS (
             SELECT id FROM yard_stats.raw_events
             WHERE has_snapshot = true AND crop_status IN ('new', 'retry')
+              AND (crop_status = 'retry' OR created_at <= now() - (%s * interval '1 second'))
             ORDER BY created_at DESC
             LIMIT %s
             FOR UPDATE SKIP LOCKED
@@ -1137,7 +1189,7 @@ def claim_next_batch(limit: int) -> list:
         WHERE yard_stats.raw_events.id = claimable.id
         RETURNING yard_stats.raw_events.*
         """,
-        (limit,),
+        (initial_wait_seconds, limit),
         fetch=True,
     )
 
@@ -1204,6 +1256,9 @@ def claim_video_batch(
     max_age_hours: float | None = None,
     object_types: list[str] | None = None,
     exclude_object_types: list[str] | None = None,
+    initial_wait_seconds: float | None = None,
+    retry_wait_seconds: float | None = None,
+    post_padding_seconds: float = 0,
 ) -> list:
     # Only claims rows the crop stage has already finished with -- video download uses the same
     # camera/start/end window regardless of crop_status, but there's no reason to spend download
@@ -1231,9 +1286,24 @@ def claim_video_batch(
     # Both None (the default) means no per-type filtering at all, identical to this function's
     # behavior before
     # per-type overrides existed.
+    #
+    # initial_wait_seconds / retry_wait_seconds / post_padding_seconds -- readiness gates enforced
+    # at claim time instead of by sleeping inside the (single-threaded) worker after the claim,
+    # which used to idle once PER ROW (a batch of N fresh rows waited N x VIDEO_INITIAL_WAIT_SECONDS,
+    # and every failure slept VIDEO_RETRY_WAIT_SECONDS before the next row was even looked at).
+    # A not-yet-ready row simply stays 'new'/'retry' until a later poll tick. A 'new' row waits
+    # until initial_wait_seconds have passed since BOTH crop completion (crop_status_changed_at) and end_ts + post_padding_seconds
+    # (the clip's own requested tail -- Frigate can't serve footage it hasn't recorded yet, which
+    # matters once video_post_padding_seconds is raised). A 'retry' row waits retry_wait_seconds
+    # since its last failure (video_status_changed_at).
+    ready_clause, ready_params = _video_ready_clause(
+        "video_status", "video_status_changed_at",
+        "GREATEST(crop_status_changed_at, end_ts + (%s * interval '1 second'))",
+        initial_wait_seconds, retry_wait_seconds, post_padding_seconds,
+    )
     age_clause = ""
     type_clause = ""
-    params: list = []
+    params: list = list(ready_params)
     if object_types is not None:
         type_clause = "AND objects = ANY(%s)"
         params.append(object_types)
@@ -1249,6 +1319,7 @@ def claim_video_batch(
         WITH claimable AS (
             SELECT id FROM yard_stats.raw_events
             WHERE crop_status = 'done' AND video_status IN ('new', 'retry')
+            {ready_clause}
             {type_clause}
             {age_clause}
             ORDER BY created_at DESC

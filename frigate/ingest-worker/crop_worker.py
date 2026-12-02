@@ -1,5 +1,4 @@
 import logging
-import time
 
 import config
 import crop
@@ -15,12 +14,9 @@ logger = logging.getLogger(__name__)
 
 def process_claimed_event(row: dict, profile: dict | None = None) -> None:
     event_id = row["id"]
-    # Frigate is still finalizing the event/clip right after the "end" event fires -- give it a
-    # head start before the first attempt (mirrors video_worker's VIDEO_INITIAL_WAIT_SECONDS).
-    # Only wait on a genuinely fresh claim, not every retry pass through this row --
-    # crop_attempt_count == 0 means this is the first attempt.
-    if row.get("crop_attempt_count", 0) == 0:
-        time.sleep(config.CROP_INITIAL_WAIT_SECONDS)
+    # No head-start sleep here -- CROP_INITIAL_WAIT_SECONDS is enforced at claim time instead
+    # (db.claim_next_batch only hands back 'new' rows at least that old), so a batch never idles
+    # once per row before work starts.
     try:
         object_label = row.get("objects")
         result = crop.crop_event(

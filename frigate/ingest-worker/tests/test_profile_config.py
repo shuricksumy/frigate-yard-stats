@@ -335,3 +335,13 @@ def test_any_video_alerts_worker_needed_true_via_telegram_alone(monkeypatch):
     monkeypatch.setattr(config, "STORE_VIDEO_ALERTS", False)
     monkeypatch.setattr(config, "TELEGRAM_ALERTS_MODE", "all")
     assert profile_config.any_video_alerts_worker_needed(None) is True
+
+
+def test_max_video_post_padding_seconds_takes_largest_across_types(monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_POST_PADDING_SECONDS", 5)
+    assert profile_config.max_video_post_padding_seconds(None) == 5
+    profile = {
+        "defaults": {"video_post_padding_seconds": 3},
+        "object_types": {"car": {"video_post_padding_seconds": 12}, "dog": {}},
+    }
+    assert profile_config.max_video_post_padding_seconds(profile) == 12

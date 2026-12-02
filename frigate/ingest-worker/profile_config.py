@@ -133,6 +133,18 @@ def video_post_padding_seconds(profile: dict | None, object_label: str | None) -
     return _resolve(profile, object_label, "video_post_padding_seconds", config.VIDEO_POST_PADDING_SECONDS)
 
 
+def max_video_post_padding_seconds(profile: dict | None) -> float:
+    # The largest post-padding any object type can resolve to (its own override, the defaults:
+    # value, or the hardcoded fallback). The video claim functions use this as a conservative
+    # "has Frigate recorded the clip's tail yet" gate for every row -- a claim query can't resolve
+    # a per-row type override itself, and waiting a little longer than strictly needed for a type
+    # with a shorter tail is harmless, whereas claiming too early wastes an attempt on a clip
+    # that's still missing its end.
+    values = [video_post_padding_seconds(profile, None)]
+    values += [video_post_padding_seconds(profile, label) for label in object_types_config(profile)]
+    return max(0.0, *(float(v or 0) for v in values))
+
+
 def ai_image_max_dimension(profile: dict | None, object_label: str | None) -> int:
     # The AI-facing (and DB-stored) image size -- a downscale of the same full-resolution crop
     # crop.crop_event always builds. Per-object-type resolvable since a plate-heavy vehicle prompt

@@ -1,5 +1,4 @@
 import logging
-import time
 
 import config
 import db
@@ -14,12 +13,9 @@ logger = logging.getLogger(__name__)
 def process_claimed_event(row: dict, profile: dict | None = None) -> None:
     event_id = row["id"]
     object_label = row.get("objects")
-    # Frigate is still finalizing the recording segment right after the "end" event fires --
-    # give it a head start before the first attempt (mirrors the n8n workflow's "Wait 10s" ahead
-    # of "Download Clip"). Only wait on a genuinely fresh claim, not every retry pass through
-    # this row -- video_attempt_count == 0 means this is the first attempt.
-    if row.get("video_attempt_count", 0) == 0:
-        time.sleep(config.VIDEO_INITIAL_WAIT_SECONDS)
+    # No head-start/retry sleeps in here -- VIDEO_INITIAL_WAIT_SECONDS/VIDEO_RETRY_WAIT_SECONDS
+    # (plus the clip's post-padding tail) are enforced at claim time by db.claim_video_batch, so
+    # this single thread never idles between rows.
 
     # This row was only claimed at all because EITHER storage is on OR Telegram wants a video for
     # this type (profile_config.video_events_claim_filter) -- resolve both here once, up front,
@@ -78,8 +74,6 @@ def process_claimed_event(row: dict, profile: dict | None = None) -> None:
             event_id, row.get("det_id"), row.get("video_attempt_count", 0) + 1, config.VIDEO_MAX_ATTEMPTS,
         )
         db.mark_video_retry_or_failed(event_id, config.VIDEO_MAX_ATTEMPTS)
-        if row.get("video_attempt_count", 0) + 1 < config.VIDEO_MAX_ATTEMPTS:
-            time.sleep(config.VIDEO_RETRY_WAIT_SECONDS)
 
 
 def run_once(profile: dict | None = None) -> None:
@@ -100,6 +94,7 @@ def run_once(profile: dict | None = None) -> None:
     for row in db.claim_video_batch(
         available_capacity, config.VIDEO_MAX_AGE_HOURS,
         object_types=object_types, exclude_object_types=exclude_object_types,
+        post_padding_seconds=profile_config.max_video_post_padding_seconds(profile),
     ):
         process_claimed_event(row, profile)
 
