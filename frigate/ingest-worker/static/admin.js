@@ -331,7 +331,6 @@ function adminApp() {
       const addKeys = (list) => (list || []).forEach((r) => types.add(r.object_type));
       addKeys(rc.raw_events);
       addKeys(rc.sightings);
-      addKeys(rc.visit_sightings);
       Object.keys(diskEvents).forEach((t) => types.add(t));
       Object.keys(diskAlerts).forEach((t) => types.add(t));
       Object.keys(diskEventImages).forEach((t) => types.add(t));
@@ -345,8 +344,7 @@ function adminApp() {
         type,
         events: lookup(rc.raw_events, type),
         sightings: lookup(rc.sightings, type),
-        visitSightings: lookup(rc.visit_sightings, type),
-        dbBytes: lookup(dbSize.raw_events, type) + lookup(dbSize.sightings, type) + lookup(dbSize.visit_sightings, type),
+        dbBytes: lookup(dbSize.raw_events, type) + lookup(dbSize.sightings, type),
         videoBytes: (diskEvents[type] ? diskEvents[type].bytes : 0) + (diskAlerts[type] ? diskAlerts[type].bytes : 0),
         eventImageBytes: diskEventImages[type] ? diskEventImages[type].bytes : 0,
       }));
@@ -371,7 +369,6 @@ function adminApp() {
       const addKeys = (list) => (list || []).forEach((r) => cams.add(r.camera));
       addKeys(rc.raw_events);
       addKeys(rc.sightings);
-      addKeys(rc.visit_sightings);
       Object.keys(diskEvents).forEach((c) => cams.add(c));
       Object.keys(diskAlerts).forEach((c) => cams.add(c));
       Object.keys(diskEventImages).forEach((c) => cams.add(c));
@@ -385,7 +382,6 @@ function adminApp() {
         camera,
         events: lookup(rc.raw_events, camera),
         sightings: lookup(rc.sightings, camera),
-        visitSightings: lookup(rc.visit_sightings, camera),
         videoBytes: (diskEvents[camera] ? diskEvents[camera].bytes : 0) + (diskAlerts[camera] ? diskAlerts[camera].bytes : 0),
         eventImageBytes: diskEventImages[camera] ? diskEventImages[camera].bytes : 0,
       }));
@@ -411,8 +407,8 @@ function adminApp() {
           method: "POST", headers: this._headers(),
         });
         const d = await r.json();
-        this.backfillResult = `Processed ${d.sightings_processed + d.visit_sightings_processed} rows ` +
-          `(${d.sightings_updated} event, ${d.visit_sightings_updated} visit sighting(s) updated). Run again if counts above are still nonzero.`;
+        this.backfillResult = `Processed ${d.sightings_processed + d.visit_summaries_processed} rows ` +
+          `(${d.sightings_updated} sighting(s), ${d.visit_summaries_updated} visit summary(ies) updated). Run again if counts above are still nonzero.`;
         await this.refreshAll();
       } catch (e) {
         this.backfillResult = "Failed: " + e.message;
@@ -508,7 +504,7 @@ function adminApp() {
       if (this.purgeDeleteAll) {
         ok = confirm(
           `This will PERMANENTLY delete ${c.raw_events} events, ${c.visits} visits, ` +
-          `${c.sightings} sightings, and ${c.visit_sightings} alert sightings ` +
+          `${c.sightings} sightings, and ${c.visit_summaries} visit summaries ` +
           `older than ${this.purgeDays} days${scope}, then rebuild the vector search index. This cannot be undone. Continue?`
         );
       } else {

@@ -105,13 +105,7 @@ DROP TABLE targets;
 -- ============================================================================
 -- VISITS (alerts flow -- frigate/reviews) -- separate table, own queue stage (video_status) from
 -- raw_events' crop_status/ai_status/video_status above. See CLAUDE.md's "Visit grouping" section.
---
--- alert_ai_status/alert_ai_attempt_count/alert_ai_status_changed_at below are DEPRECATED -- they
--- backed the alert AI stage (alert_ai_worker.py), which was removed entirely (a visit's "alert" is
--- now its video plus its own individually-analyzed connected events, not a second gathered-image
--- VLM call -- see CLAUDE.md's "Alert AI stage" section). The columns still exist (unwritten by any
--- code path) purely so any pre-existing data from before the removal can still be inspected/purged;
--- resetting alert_ai_status on a row no longer causes any worker to pick it up.
+-- (The removed alert AI stage's alert_ai_* columns no longer exist -- dropped by schema.sql.)
 -- ============================================================================
 
 -- CHECK: current status breakdown

@@ -102,8 +102,8 @@ def purge_old_records(
     delete_video: bool = Query(True, description="only_media=true only: delete stored video clip files off disk and clear video_path (raw_events and visits)."),
     delete_snapshots: bool = Query(False, description="only_media=true only: clear raw_events.crop_image_base64 (the per-event still crop, aka 'Event Snapshots')."),
     delete_event_images: bool = Query(True, description="only_media=true only: delete the events stage's own full-resolution crop files off disk and clear raw_events.image_path (STORE_EVENT_IMAGES). Single-object-type-per-row, so unlike video/snapshots for visits, this applies cleanly under an object_label-scoped purge too."),
-    object_label: str | None = Query(None, description="Restrict this purge to a single Frigate object label (e.g. 'car'). Only ever affects raw_events and their sightings -- visits/visit_sightings are never touched when this is set, since a visit can span multiple distinct object types and there's no single-type-safe way to decide the visit row belongs to just one type's purge. Omit for the existing all-types behavior, which does cover visits/visit_sightings same as before this param existed."),
-    camera: str | None = Query(None, description="Restrict this purge to a single Frigate camera. Unlike object_label, this DOES apply to visits/visit_sightings too -- visit grouping is per-camera only, so a visit's own `cameras` column is always a single, unambiguous value. Composes with object_label (both can be set at once)."),
+    object_label: str | None = Query(None, description="Restrict this purge to a single Frigate object label (e.g. 'car'). Only ever affects raw_events and their sightings -- visits/visit_summaries are never touched when this is set, since a visit can span multiple distinct object types and there's no single-type-safe way to decide the visit row belongs to just one type's purge. Omit for the existing all-types behavior, which does cover visits/visit_summaries same as before this param existed."),
+    camera: str | None = Query(None, description="Restrict this purge to a single Frigate camera. Unlike object_label, this DOES apply to visits/visit_summaries too -- visit grouping is per-camera only, so a visit's own `cameras` column is always a single, unambiguous value. Composes with object_label (both can be set at once)."),
 ):
     """Ad-hoc bulk purge with a caller-chosen cutoff, independent of the scheduled
     RETENTION_MONTHS sweep -- e.g. to clear out a backlog of old test data, reclaim space sooner
@@ -161,7 +161,7 @@ def delete_events(request: schemas.EventDeleteRequest):
     Visit handling is the part that can't be done by deleting rows alone: a visit whose every
     linked raw_event is in the selection would otherwise survive as an empty shell, still listed
     on the Visits tab with nothing behind it. Those are deleted too, along with their
-    visit_summaries/visit_sightings and stored clip. A visit that keeps at least one event is left
+    visit_summaries and stored clip. A visit that keeps at least one event is left
     alone -- only its now-shorter event list changes.
 
     A request with neither `event_ids` nor any filter is rejected (400) rather than treated as
@@ -537,7 +537,7 @@ def semantic_search(search: schemas.SemanticSearchRequest):
 def text_search(search: schemas.TextSearchRequest):
     """The web UI Search tab's own entry point -- takes plain query text (not a pre-computed
     embedding, unlike POST /search/semantic above, which is n8n's contract and stays untouched),
-    embeds it server-side, then ranks by cosine similarity across sightings and/or visit_sightings
+    embeds it server-side, then ranks by cosine similarity across sightings and/or visit_summaries
     (db.semantic_search_combined) depending on `source`. A browser can't call the embedding
     backend directly, so this is the one endpoint that does the embed-then-search round trip in a
     single call for it."""
@@ -597,8 +597,6 @@ def admin_overview():
         "embeddings": {
             "sightings_missing": missing_embeddings["sightings"],
             "sightings_total": row_counts["sightings"],
-            "visit_sightings_missing": missing_embeddings["visit_sightings"],
-            "visit_sightings_total": row_counts["visit_sightings"],
             "visit_summaries_missing": missing_embeddings["visit_summaries"],
             "visit_summaries_total": row_counts["visit_summaries"],
         },

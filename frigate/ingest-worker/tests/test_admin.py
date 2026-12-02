@@ -62,7 +62,7 @@ def test_get_table_row_counts_reflects_inserted_row(conn_ok):
 
 def test_get_table_row_counts_has_universal_sighting_tables(conn_ok):
     result = db.get_table_row_counts()
-    assert set(result.keys()) == {"raw_events", "visits", "sightings", "visit_sightings", "visit_summaries"}
+    assert set(result.keys()) == {"raw_events", "visits", "sightings", "visit_summaries"}
 
 
 def test_get_stage_counts_has_expected_shape(conn_ok):
@@ -92,7 +92,7 @@ def test_get_row_counts_by_object_type_reflects_inserted_rows(conn_ok):
         raw_events_by_type = {r["object_type"]: r["count"] for r in result["raw_events"]}
         assert raw_events_by_type.get("car", 0) >= 1
         assert raw_events_by_type.get("dog", 0) >= 1
-        assert set(result.keys()) == {"raw_events", "sightings", "visit_sightings"}
+        assert set(result.keys()) == {"raw_events", "sightings"}
     finally:
         _cleanup_event(car_id)
         _cleanup_event(dog_id)
@@ -121,7 +121,7 @@ def test_get_db_size_by_object_type_reports_positive_bytes_for_a_type_with_rows(
         result = db.get_db_size_by_object_type()
         raw_events_bytes = {r["object_type"]: r["bytes"] for r in result["raw_events"]}
         assert raw_events_bytes.get("car", 0) > 0
-        assert set(result.keys()) == {"raw_events", "sightings", "visit_sightings"}
+        assert set(result.keys()) == {"raw_events", "sightings"}
     finally:
         _cleanup_event(event_id)
 
@@ -183,7 +183,7 @@ def test_get_row_counts_by_camera_reflects_inserted_rows(conn_ok):
         by_camera = {r["camera"]: r["count"] for r in result["raw_events"]}
         assert by_camera.get(camera_a, 0) >= 1
         assert by_camera.get(camera_b, 0) >= 1
-        assert set(result.keys()) == {"raw_events", "sightings", "visit_sightings"}
+        assert set(result.keys()) == {"raw_events", "sightings"}
     finally:
         _cleanup_event(a_id)
         _cleanup_event(b_id)
@@ -334,7 +334,8 @@ def test_get_db_size_info_returns_positive_total_and_known_tables(conn_ok):
     result = db.get_db_size_info()
     assert result["database_bytes"] > 0
     table_names = {row["table"] for row in result["tables"]}
-    assert {"raw_events", "visits", "sightings", "visit_sightings"} <= table_names
+    assert {"raw_events", "visits", "sightings", "visit_summaries"} <= table_names
+    assert "visit_sightings" not in table_names  # dropped
 
 
 def test_get_vector_index_status_reports_valid_indexes(conn_ok):
@@ -343,13 +344,13 @@ def test_get_vector_index_status_reports_valid_indexes(conn_ok):
     assert result["embedding_dimensions"] == config.EMBEDDING_DIMENSIONS
     index_names = {row["index"] for row in result["indexes"]}
     assert "yard_stats.idx_sightings_embedding" in index_names
-    assert "yard_stats.idx_visit_sightings_embedding" in index_names
+    assert "yard_stats.idx_visit_summaries_embedding" in index_names
     assert all(row["indisvalid"] for row in result["indexes"])
 
 
 def test_reindex_vector_indexes_runs_without_error(conn_ok):
     result = db.reindex_vector_indexes()
-    assert set(result) == {"idx_sightings_embedding", "idx_visit_sightings_embedding"}
+    assert set(result) == {"idx_sightings_embedding", "idx_visit_summaries_embedding"}
 
 
 # ---- admin.dir_size_bytes ----

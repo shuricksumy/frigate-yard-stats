@@ -474,7 +474,7 @@ function eventsApp() {
       }
     },
 
-    // Semantic search over both sightings (events) and visit_sightings (alerts), server-embedded
+    // Semantic search over both sightings (events) and visit_summaries (visits), server-embedded
     // (POST /search -- the browser can't call the embedding backend directly). Reuses the same
     // filter bar as Events/Visits (filters.q is the query text here, plus Time range/From-To/
     // Type), but there's no pagination -- this is a ranked top-N grid, not a browsable list, so

@@ -5,9 +5,10 @@ purge_media_older_than (the media-only ad-hoc purge, only_media=true, the defaul
 Confirmed live that both run_retention_cleanup and purge_older_than raised
 psycopg2.errors.ForeignKeyViolation deleting visits while a still-linked raw_event's visit_id
 pointed at them (raw_events.visit_id references visits(id), the opposite direction from the
-delete order), and would have hit a second violation from visit_sightings once any visit with an
-alert-stage sighting reached its cutoff. Both fixed by nulling raw_events.visit_id for affected
-rows before deleting visits, and deleting visit_sightings before visits, same child-before-parent
+delete order), and would have hit a second violation from a visit's child rows (originally the
+since-dropped visit_sightings table; today visit_summaries) once any such visit reached its cutoff.
+Both fixed by nulling raw_events.visit_id for affected rows before deleting visits, and deleting
+visit_summaries before visits, same child-before-parent
 shape the rest of this file already used for sightings before raw_events.
 
 Requires a reachable Postgres with schema.sql applied -- see test_db_video_queue.py's module
@@ -40,12 +41,8 @@ def _old_ts(days=100):
 
 
 def _make_old_visit_with_everything(days_old=100, camera="pytest-retention-cam"):
-    # An old raw_event + its visit, both carrying stored media, plus a (deprecated, now
-    # code-unwritten but still schema-present) visit_sightings row -- the exact combination that
-    # triggers both FK bugs this file guards against. visit_sightings is inserted directly via SQL
-    # since the alert AI stage that used to populate it (db.complete_visit_sighting) was removed --
-    # any row a production deployment already has from before that removal still needs correct
-    # retention/purge handling.
+    # An old raw_event + its visit, both carrying stored media, plus a visit_summaries child row --
+    # the exact combination that triggers both FK bugs this file guards against.
     det_id = f"pytest-retention-{uuid.uuid4()}"
     rows = db._execute(
         """
@@ -65,24 +62,17 @@ def _make_old_visit_with_everything(days_old=100, camera="pytest-retention-cam")
         "det_ids": [det_id],
     })
     db._execute(
-        "UPDATE yard_stats.visits SET start_ts = %s, video_path = '/data/video-alerts/fake.mp4', "
-        "alert_image_paths = '/data/alert-images/fake1.jpg,/data/alert-images/fake2.jpg' "
+        "UPDATE yard_stats.visits SET start_ts = %s, video_path = '/data/video-alerts/fake.mp4' "
         "WHERE id = %s",
         (_old_ts(days_old), visit_id),
     )
-    db._execute(
-        "INSERT INTO yard_stats.visit_sightings (visit_id, object_label, description) VALUES (%s, 'car', 'red sedan')",
-        (visit_id,),
-    )
     # visit_summaries -- visit_summary_worker.py's own synthesized-text stage (see CLAUDE.md's
-    # "Visit summary stage"), the same child-before-parent FK shape visit_sightings above already
-    # needed: a visit with a summary must still purge cleanly.
+    # "Visit summary stage"): a visit with a summary must still purge cleanly.
     db.complete_visit_summary(visit_id, "A car arrived and parked in the driveway.")
     return event_id, visit_id
 
 
 def _cleanup(event_id, visit_id):
-    db._execute("DELETE FROM yard_stats.visit_sightings WHERE visit_id = %s", (visit_id,))
     db._execute("DELETE FROM yard_stats.visit_summaries WHERE visit_id = %s", (visit_id,))
     db._execute("DELETE FROM yard_stats.raw_events WHERE id = %s", (event_id,))
     db._execute("DELETE FROM yard_stats.visits WHERE id = %s", (visit_id,))
@@ -90,12 +80,11 @@ def _cleanup(event_id, visit_id):
 
 # ---- purge_older_than (only_media=false) -- the FK-ordering fix ----
 
-def test_purge_older_than_deletes_visit_with_linked_raw_event_and_alert_sighting(conn_ok):
+def test_purge_older_than_deletes_visit_with_linked_raw_event_and_summary(conn_ok):
     event_id, visit_id = _make_old_visit_with_everything()
     try:
         cutoff = datetime.now(timezone.utc) - timedelta(days=60)
         preview = db.purge_older_than(cutoff, execute=False)
-        assert preview["visit_sightings"] >= 1
         assert preview["visit_summaries"] >= 1
         assert preview["visits"] >= 1
         assert preview["raw_events"] >= 1
@@ -165,9 +154,7 @@ def test_purge_media_older_than_default_flags_clear_video_and_event_images(conn_
     # Defaults: delete_video on, delete_snapshots off, delete_event_images on -- the smaller,
     # still-useful-for-a-quick-look snapshot (crop_image_base64) survives a default-flags purge;
     # the large video files and the events stage's own full-resolution crop (STORE_EVENT_IMAGES,
-    # raw_events.image_path) both go. visits.alert_image_paths (the now-removed alert stage's own
-    # artifact) is untouched by this function entirely -- only the full-row purge paths still
-    # collect/delete it, as a courtesy for any pre-existing rows.
+    # raw_events.image_path) both go.
     event_id, visit_id = _make_old_visit_with_everything()
     try:
         cutoff = datetime.now(timezone.utc) - timedelta(days=60)
@@ -183,13 +170,9 @@ def test_purge_media_older_than_default_flags_clear_video_and_event_images(conn_
         visit = db.get_visit(visit_id)
         assert visit is not None
         assert visit["video_path"] is None
-        assert visit["alert_image_paths"] is not None  # untouched -- not this function's concern
 
-        sighting_rows = db._execute(
-            "SELECT object_label, description FROM yard_stats.visit_sightings WHERE visit_id = %s",
-            (visit_id,), fetch=True,
-        )
-        assert sighting_rows and sighting_rows[0]["description"] == "red sedan"  # text fully preserved
+        summary = db.get_visit_summary(visit_id)
+        assert summary and summary["summary"] == "A car arrived and parked in the driveway."  # text fully preserved
     finally:
         _cleanup(event_id, visit_id)
 
@@ -291,7 +274,7 @@ def test_purge_media_older_than_does_not_delete_sighting_rows(conn_ok):
         db.purge_media_older_than(cutoff, execute=True)
         # The row-deleting full purge counts these -- the media-only purge must never remove them.
         rows = db._execute(
-            "SELECT count(*)::int AS c FROM yard_stats.visit_sightings WHERE visit_id = %s",
+            "SELECT count(*)::int AS c FROM yard_stats.visit_summaries WHERE visit_id = %s",
             (visit_id,), fetch=True,
         )
         assert rows[0]["c"] == 1
@@ -299,7 +282,7 @@ def test_purge_media_older_than_does_not_delete_sighting_rows(conn_ok):
         _cleanup(event_id, visit_id)
 
 
-# ---- object_label filter (only ever scopes raw_events/sightings -- never visits/visit_sightings,
+# ---- object_label filter (only ever scopes raw_events/sightings -- never visits/visit_summaries,
 # since a visit can span multiple distinct object types with no single-type-safe way to decide it
 # belongs to just one type's purge) ----
 
@@ -337,7 +320,6 @@ def test_purge_older_than_object_label_only_affects_matching_type(conn_ok):
         assert preview["raw_events"] == 1
         assert preview["sightings"] == 1
         assert preview["visits"] == 0
-        assert preview["visit_sightings"] == 0
         assert preview["visit_summaries"] == 0
 
         db.purge_older_than(cutoff, execute=True, object_label="car")
@@ -354,16 +336,11 @@ def test_purge_older_than_object_label_never_touches_visits(conn_ok):
         db.purge_older_than(cutoff, execute=True, object_label="car")
         # The matching raw_event is gone (it's the type-scoped purge's whole point)...
         assert db.get_raw_event(event_id) is None
-        # ...but the visit and its own sighting/media are completely untouched, even though
+        # ...but the visit and its own summary/media are completely untouched, even though
         # the visit's representative event was itself a "car".
         assert db.get_visit(visit_id) is not None
-        sighting_rows = db._execute(
-            "SELECT id FROM yard_stats.visit_sightings WHERE visit_id = %s", (visit_id,), fetch=True,
-        )
-        assert sighting_rows
         assert db.get_visit_summary(visit_id) is not None
     finally:
-        db._execute("DELETE FROM yard_stats.visit_sightings WHERE visit_id = %s", (visit_id,))
         db._execute("DELETE FROM yard_stats.visit_summaries WHERE visit_id = %s", (visit_id,))
         db._execute("DELETE FROM yard_stats.raw_events WHERE id = %s", (event_id,))
         db._execute("DELETE FROM yard_stats.visits WHERE id = %s", (visit_id,))
@@ -390,7 +367,7 @@ def test_purge_media_older_than_object_label_only_affects_matching_type(conn_ok)
         _cleanup_events(car_id, person_id)
 
 
-# ---- camera filter -- unlike object_label, this DOES scope visits/visit_sightings too, since
+# ---- camera filter -- unlike object_label, this DOES scope visits/visit_summaries too, since
 # visit grouping is per-camera only (visits.cameras is always a single, unambiguous value) ----
 
 def test_purge_older_than_camera_only_affects_matching_camera(conn_ok):
@@ -403,7 +380,7 @@ def test_purge_older_than_camera_only_affects_matching_camera(conn_ok):
         preview = db.purge_older_than(cutoff, execute=False, camera=cam_a)
         assert preview["raw_events"] == 1
         assert preview["visits"] == 1  # unlike object_label, camera DOES scope visits
-        assert preview["visit_sightings"] == 1
+        assert preview["visit_summaries"] == 1
 
         db.purge_older_than(cutoff, execute=True, camera=cam_a)
         assert db.get_raw_event(event_a) is None

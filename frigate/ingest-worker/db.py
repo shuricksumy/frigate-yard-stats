@@ -163,7 +163,10 @@ def _ensure_embedding_dimension() -> None:
     # regardless), which is only safe to run when the dimension is actually changing -- running it
     # unconditionally on every startup would silently wipe every embedding on every restart, even
     # when nothing changed.
-    for table in ("sightings", "visit_sightings"):
+    # visit_summaries was missing here (this used to list the now-dropped visit_sightings instead),
+    # so an EMBEDDING_DIMENSIONS change never widened its column and every later visit-summary
+    # embedding insert would have failed on a dimension mismatch.
+    for table in ("sightings", "visit_summaries"):
         current = _current_embedding_dimension(table)
         if current is not None and current != config.EMBEDDING_DIMENSIONS:
             logger.warning(
@@ -219,7 +222,6 @@ def get_table_row_counts() -> dict:
         "raw_events": _execute("SELECT count(*)::int AS c FROM yard_stats.raw_events", fetch=True)[0]["c"],
         "visits": _execute("SELECT count(*)::int AS c FROM yard_stats.visits", fetch=True)[0]["c"],
         "sightings": _execute("SELECT count(*)::int AS c FROM yard_stats.sightings", fetch=True)[0]["c"],
-        "visit_sightings": _execute("SELECT count(*)::int AS c FROM yard_stats.visit_sightings", fetch=True)[0]["c"],
         "visit_summaries": _execute("SELECT count(*)::int AS c FROM yard_stats.visit_summaries", fetch=True)[0]["c"],
     }
 
@@ -252,8 +254,8 @@ def get_stage_counts() -> dict:
 
 def get_row_counts_by_object_type() -> dict:
     # Per-type row-count breakdown for the admin dashboard's "By object type" section -- raw_events
-    # is grouped by its own single-label `objects` column; sightings/visit_sightings by their own
-    # object_label. Deliberately three separate lists rather than one joined table -- a type can
+    # is grouped by its own single-label `objects` column; sightings by its own object_label.
+    # Deliberately separate lists rather than one joined table -- a type can
     # have raw_events without a sighting yet (still queued/analyzing), so summing across tables
     # would either double- or under-count depending on how it's done; showing each table's own
     # breakdown side by side is unambiguous.
@@ -268,11 +270,6 @@ def get_row_counts_by_object_type() -> dict:
             "GROUP BY object_label ORDER BY count DESC",
             fetch=True,
         ),
-        "visit_sightings": _execute(
-            "SELECT object_label AS object_type, count(*)::int AS count FROM yard_stats.visit_sightings "
-            "GROUP BY object_label ORDER BY count DESC",
-            fetch=True,
-        ),
     }
 
 
@@ -280,8 +277,8 @@ def get_row_counts_by_camera() -> dict:
     # Same shape as get_row_counts_by_object_type, but grouped by camera instead of object type --
     # for the admin dashboard's "By camera" section, the natural companion view once video storage
     # (video.py's store_clip/store_visit_clip) and retention purge both went camera-aware.
-    # raw_events has its own `camera` column directly; sightings/visit_sightings don't (only
-    # object_label), so those need a join back to raw_events/visits to attribute a camera.
+    # raw_events has its own `camera` column directly; sightings doesn't (only object_label), so it
+    # needs a join back to raw_events to attribute a camera.
     return {
         "raw_events": _execute(
             "SELECT camera, count(*)::int AS count FROM yard_stats.raw_events "
@@ -292,12 +289,6 @@ def get_row_counts_by_camera() -> dict:
             "SELECT re.camera AS camera, count(*)::int AS count FROM yard_stats.sightings s "
             "JOIN yard_stats.raw_events re ON re.id = s.raw_event_id "
             "GROUP BY re.camera ORDER BY count DESC",
-            fetch=True,
-        ),
-        "visit_sightings": _execute(
-            "SELECT v.cameras AS camera, count(*)::int AS count FROM yard_stats.visit_sightings vs "
-            "JOIN yard_stats.visits v ON v.id = vs.visit_id "
-            "GROUP BY v.cameras ORDER BY count DESC",
             fetch=True,
         ),
     }
@@ -374,7 +365,6 @@ def get_db_size_by_object_type() -> dict:
     return {
         "raw_events": _estimated_size_by_label("raw_events", "objects"),
         "sightings": _estimated_size_by_label("sightings", "object_label"),
-        "visit_sightings": _estimated_size_by_label("visit_sightings", "object_label"),
     }
 
 
@@ -461,7 +451,7 @@ def get_vector_index_status() -> dict:
         """
         SELECT indexrelid::regclass::text AS index, indisvalid, indisready
         FROM pg_index WHERE indexrelid::regclass::text IN (
-            'yard_stats.idx_sightings_embedding', 'yard_stats.idx_visit_sightings_embedding'
+            'yard_stats.idx_sightings_embedding', 'yard_stats.idx_visit_summaries_embedding'
         )
         """,
         fetch=True,
@@ -479,7 +469,7 @@ def reindex_vector_indexes() -> list[str]:
     # left behind by an interrupted build) and is the natural "tidy up" action after a large
     # /embeddings/backfill run, without the brief index-gap a DROP+CREATE would introduce.
     reindexed = []
-    for index in ("idx_sightings_embedding", "idx_visit_sightings_embedding"):
+    for index in ("idx_sightings_embedding", "idx_visit_summaries_embedding"):
         _execute(f"REINDEX INDEX yard_stats.{index}")
         reindexed.append(index)
     return reindexed
@@ -517,16 +507,11 @@ def count_sightings_missing_embedding() -> dict:
     # Dry-run counterpart for POST /embeddings/backfill, same shape as purge_older_than's own
     # always-count-first approach -- a sighting from before semantic search existed (or from any
     # run that didn't attach one) has embedding IS NULL, same condition
-    # semantic_search_sightings already excludes on the read side. Covers both event-level and
-    # visit-level sightings -- unlike the old vehicle_sightings/person_sightings-only backfill,
-    # there's no reason to leave visit_sightings out now that both share one universal shape.
+    # semantic_search_sightings already excludes on the read side. Covers both event-level
+    # sightings and visit-level summaries.
     return {
         "sightings": _execute(
             "SELECT count(*)::int AS c FROM yard_stats.sightings WHERE embedding IS NULL",
-            fetch=True,
-        )[0]["c"],
-        "visit_sightings": _execute(
-            "SELECT count(*)::int AS c FROM yard_stats.visit_sightings WHERE embedding IS NULL",
             fetch=True,
         )[0]["c"],
         "visit_summaries": _execute(
@@ -552,29 +537,9 @@ def get_sightings_missing_embedding(limit: int) -> list[dict]:
     )
 
 
-def get_visit_sightings_missing_embedding(limit: int) -> list[dict]:
-    return _execute(
-        """
-        SELECT id, visit_id, object_label, description
-        FROM yard_stats.visit_sightings
-        WHERE embedding IS NULL
-        ORDER BY id
-        LIMIT %s
-        """,
-        (limit,), fetch=True,
-    )
-
-
 def update_sighting_embedding(sighting_id: int, embedding: list[float]) -> None:
     _execute(
         "UPDATE yard_stats.sightings SET embedding = %s::vector WHERE id = %s",
-        (_vector_literal(embedding), sighting_id),
-    )
-
-
-def update_visit_sighting_embedding(sighting_id: int, embedding: list[float]) -> None:
-    _execute(
-        "UPDATE yard_stats.visit_sightings SET embedding = %s::vector WHERE id = %s",
         (_vector_literal(embedding), sighting_id),
     )
 
@@ -1419,19 +1384,6 @@ def run_retention_cleanup(retention_months: int) -> None:
             (retention_months,), fetch=True,
         )
     ]
-    # DEPRECATED -- visits.alert_image_paths (the now-removed alert stage's own gathered crops) can
-    # still have leftover rows/files from before that stage was removed; kept here as a one-time-ish
-    # courtesy cleanup so they don't become permanently orphaned on disk, even though no new row
-    # will ever populate this column going forward. Comma-joined, so each row can contribute
-    # several individual files, not just one.
-    for row in _execute(
-        """
-        SELECT alert_image_paths FROM yard_stats.visits
-        WHERE start_ts < now() - (%s || ' months')::interval AND alert_image_paths IS NOT NULL
-        """,
-        (retention_months,), fetch=True,
-    ):
-        video_paths += row["alert_image_paths"].split(",")
     deleted_files = _delete_video_files(video_paths)
 
     _execute(
@@ -1442,19 +1394,9 @@ def run_retention_cleanup(retention_months: int) -> None:
         """,
         (retention_months,),
     )
-    # visit_sightings references visits(id) with no ON DELETE CASCADE -- must go before the
-    # visits DELETE below, same child-before-parent reasoning as sightings above
+    # visit_summaries references visits(id) with no ON DELETE CASCADE -- must go before the visits
+    # DELETE below, same child-before-parent reasoning as sightings above
     # (raw_event_id -> raw_events(id)).
-    _execute(
-        """
-        DELETE FROM yard_stats.visit_sightings WHERE visit_id IN (
-            SELECT id FROM yard_stats.visits WHERE start_ts < now() - (%s || ' months')::interval
-        )
-        """,
-        (retention_months,),
-    )
-    # visit_summaries references visits(id) with no ON DELETE CASCADE -- same child-before-parent
-    # reasoning as visit_sightings above.
     _execute(
         """
         DELETE FROM yard_stats.visit_summaries WHERE visit_id IN (
@@ -1501,15 +1443,15 @@ def purge_older_than(
     # run report the identical shape of result.
     #
     # object_label (optional) scopes this purge to a single Frigate object type -- deliberately
-    # raw_events/sightings only. visits/visit_sightings are never touched when object_label is set:
+    # raw_events/sightings only. visits/visit_summaries are never touched when object_label is set:
     # a visit can span multiple distinct object types (see "Visit grouping" in CLAUDE.md), so there
     # is no single-type-safe way to decide whether the visit *row itself* belongs to just one
     # type's purge -- only the type-scoped raw_events/sightings have an
     # unambiguous single label to filter on. Purging "all types" (object_label=None) still covers
-    # visits/visit_sightings exactly as before this param existed.
+    # visits/visit_summaries exactly as before this param existed.
     #
     # camera (optional) scopes to a single Frigate camera -- unlike object_label, this DOES apply
-    # to visits/visit_sightings too: visit grouping is per-camera only (see "Visit grouping" in
+    # to visits/visit_summaries too: visit grouping is per-camera only (see "Visit grouping" in
     # CLAUDE.md), so a visit's own `cameras` column is always a single, unambiguous value, with none
     # of object_label's multi-type-per-visit ambiguity.
     type_clause = "AND re.objects = %s" if object_label else ""
@@ -1531,14 +1473,6 @@ def purge_older_than(
             WHERE re.start_ts < %s {type_clause} {camera_clause}
             """,
             [cutoff, *type_params, *camera_params], fetch=True,
-        )[0]["c"],
-        "visit_sightings": 0 if object_label else _execute(
-            f"""
-            SELECT count(*)::int AS c FROM yard_stats.visit_sightings vs
-            JOIN yard_stats.visits v ON v.id = vs.visit_id
-            WHERE v.start_ts < %s {visits_camera_clause}
-            """,
-            [cutoff, *visits_camera_params], fetch=True,
         )[0]["c"],
         "visit_summaries": 0 if object_label else _execute(
             f"""
@@ -1565,7 +1499,7 @@ def purge_older_than(
         )
     ]
     # raw_events.image_path (STORE_EVENT_IMAGES) -- single-object-type-per-row, so this applies
-    # under an object_label-scoped purge too (unlike visits.alert_image_paths below).
+    # under an object_label-scoped purge too.
     video_paths += [
         row["image_path"] for row in _execute(
             f"SELECT image_path FROM yard_stats.raw_events WHERE start_ts < %s AND image_path IS NOT NULL {type_clause_bare} {camera_clause_bare}",
@@ -1579,14 +1513,6 @@ def purge_older_than(
                 [cutoff, *visits_camera_params], fetch=True,
             )
         ]
-        # DEPRECATED -- visits.alert_image_paths (the now-removed alert stage's own gathered
-        # crops), kept as a courtesy cleanup for any pre-existing rows/files; comma-joined, so each
-        # matching row can contribute several individual files.
-        for row in _execute(
-            f"SELECT alert_image_paths FROM yard_stats.visits WHERE start_ts < %s AND alert_image_paths IS NOT NULL {visits_camera_clause}",
-            [cutoff, *visits_camera_params], fetch=True,
-        ):
-            video_paths += row["alert_image_paths"].split(",")
     counts["video_files"] = len(video_paths)
 
     if execute:
@@ -1600,19 +1526,9 @@ def purge_older_than(
             [cutoff, *type_params, *camera_params],
         )
         if not object_label:
-            # visit_sightings references visits(id) with no ON DELETE CASCADE -- must go before
+            # visit_summaries references visits(id) with no ON DELETE CASCADE -- must go before
             # the visits DELETE below, same reasoning as sightings above. Skipped entirely under
-            # an object_label-scoped purge (visits/visit_sightings are never touched -- see above).
-            _execute(
-                f"""
-                DELETE FROM yard_stats.visit_sightings WHERE visit_id IN (
-                    SELECT id FROM yard_stats.visits WHERE start_ts < %s {visits_camera_clause}
-                )
-                """,
-                [cutoff, *visits_camera_params],
-            )
-            # visit_summaries references visits(id) with no ON DELETE CASCADE -- same
-            # child-before-parent reasoning as visit_sightings above.
+            # an object_label-scoped purge (visits/visit_summaries are never touched -- see above).
             _execute(
                 f"""
                 DELETE FROM yard_stats.visit_summaries WHERE visit_id IN (
@@ -1854,10 +1770,6 @@ def delete_events(**selection) -> dict:
                         "DELETE FROM yard_stats.visit_summaries WHERE visit_id = ANY(%s)",
                         (orphan_visit_ids,),
                     )
-                    cur.execute(
-                        "DELETE FROM yard_stats.visit_sightings WHERE visit_id = ANY(%s)",
-                        (orphan_visit_ids,),
-                    )
                     # Any raw_event still pointing at these visits was NOT part of this selection
                     # by definition (that is what made the visit an orphan), so there should be
                     # none -- but decouple defensively rather than trust the subquery, since a
@@ -1898,7 +1810,7 @@ def purge_media_older_than(
     # POST /retention/purge's only_media=true mode (the default) -- clears stored media for rows
     # older than cutoff, but keeps the rows themselves and every text field on them (AI analysis,
     # embeddings) intact and searchable. Unlike purge_older_than, this never touches
-    # sightings/visit_sightings at all -- those tables carry no media columns of their own, only
+    # sightings/visit_summaries at all -- those tables carry no media columns of their own, only
     # text.
     #
     # Three independently toggleable categories -- video (raw_events.video_path + visits.video_path,

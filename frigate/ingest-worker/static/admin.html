@@ -118,7 +118,7 @@
         <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.raw_events)"></span><span class="stat-label">events</span></div>
         <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.visits)"></span><span class="stat-label">visits (alerts)</span></div>
         <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.sightings)"></span><span class="stat-label">sightings (events)</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.visit_sightings)"></span><span class="stat-label">sightings (alerts)</span></div>
+        <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.visit_summaries)"></span><span class="stat-label">visit summaries</span></div>
       </div>
       <p class="status-line" x-show="overview">
         Retention: <span x-text="overview && overview.retention.retention_months"></span> months
@@ -132,19 +132,18 @@
       <h2>By object type</h2>
       <p class="status-line">
         Row counts are exact Postgres counts; "DB bytes" is an approximate row-data sum
-        (pg_column_size across raw_events/sightings/visit_sightings for that type -- doesn't
+        (pg_column_size across raw_events/sightings for that type -- doesn't
         include index/TOAST/per-row overhead, see /admin/overview); "Video bytes" is a real
         filesystem walk of stored clips whose filename starts with that type.
       </p>
       <table class="admin-table">
-        <thead><tr><th>Type</th><th class="num">Events</th><th class="num">Sightings</th><th class="num">Alert sightings</th><th class="num">DB bytes (approx.)</th><th class="num">Video bytes</th><th class="num">Event image bytes</th></tr></thead>
+        <thead><tr><th>Type</th><th class="num">Events</th><th class="num">Sightings</th><th class="num">DB bytes (approx.)</th><th class="num">Video bytes</th><th class="num">Event image bytes</th></tr></thead>
         <tbody>
           <template x-for="row in objectTypeRows()" :key="row.type">
             <tr>
               <td x-text="row.type"></td>
               <td class="num" x-text="fmtNum(row.events)"></td>
               <td class="num" x-text="fmtNum(row.sightings)"></td>
-              <td class="num" x-text="fmtNum(row.visitSightings)"></td>
               <td class="num" x-text="fmtBytes(row.dbBytes)"></td>
               <td class="num" x-text="diskUsage ? fmtBytes(row.videoBytes) : '...'"></td>
               <td class="num" x-text="diskUsage ? fmtBytes(row.eventImageBytes) : '...'"></td>
@@ -164,14 +163,13 @@
         under a year directory instead, so they won't show up under a real camera name here.
       </p>
       <table class="admin-table">
-        <thead><tr><th>Camera</th><th class="num">Events</th><th class="num">Sightings</th><th class="num">Alert sightings</th><th class="num">Video bytes</th><th class="num">Event image bytes</th></tr></thead>
+        <thead><tr><th>Camera</th><th class="num">Events</th><th class="num">Sightings</th><th class="num">Video bytes</th><th class="num">Event image bytes</th></tr></thead>
         <tbody>
           <template x-for="row in cameraRows()" :key="row.camera">
             <tr>
               <td x-text="row.camera"></td>
               <td class="num" x-text="fmtNum(row.events)"></td>
               <td class="num" x-text="fmtNum(row.sightings)"></td>
-              <td class="num" x-text="fmtNum(row.visitSightings)"></td>
               <td class="num" x-text="diskUsage ? fmtBytes(row.videoBytes) : '...'"></td>
               <td class="num" x-text="diskUsage ? fmtBytes(row.eventImageBytes) : '...'"></td>
             </tr>
@@ -189,8 +187,8 @@
           / <span x-text="overview && overview.embeddings.sightings_total"></span> embedded
         </div>
         <div>
-          Alert sightings: <strong x-text="overview && (overview.embeddings.visit_sightings_total - overview.embeddings.visit_sightings_missing)"></strong>
-          / <span x-text="overview && overview.embeddings.visit_sightings_total"></span> embedded
+          Visit summaries: <strong x-text="overview && (overview.embeddings.visit_summaries_total - overview.embeddings.visit_summaries_missing)"></strong>
+          / <span x-text="overview && overview.embeddings.visit_summaries_total"></span> embedded
         </div>
       </div>
       <div class="admin-row">
@@ -312,7 +310,7 @@
         Deletes matching events/visits (and their sightings) entirely. The vector search index is rebuilt afterward against whatever data remains.
       </p>
       <p class="status-line" x-show="purgeObjectLabel">
-        Restricted to object type "<span x-text="purgeObjectLabel"></span>" -- only affects events/sightings of that type. Visits (and their alert sightings/media) span potentially multiple types and are never touched by a type-scoped purge; leave "All types" selected to also cover those.
+        Restricted to object type "<span x-text="purgeObjectLabel"></span>" -- only affects events/sightings of that type. Visits (and their summaries/media) span potentially multiple types and are never touched by a type-scoped purge; leave "All types" selected to also cover those.
       </p>
       <p class="status-line" x-show="purgeCamera">
         Restricted to camera "<span x-text="purgeCamera"></span>" -- unlike object type, this also covers visits (visit grouping is per-camera only, so there's no ambiguity there).
@@ -329,7 +327,7 @@
         <span x-text="'events: ' + (purgePreview && purgePreview.counts.raw_events)"></span>
         <span x-text="'visits: ' + (purgePreview && purgePreview.counts.visits)"></span>
         <span x-text="'sightings: ' + (purgePreview && purgePreview.counts.sightings)"></span>
-        <span x-text="'alert sightings: ' + (purgePreview && purgePreview.counts.visit_sightings)"></span>
+        <span x-text="'visit summaries: ' + (purgePreview && purgePreview.counts.visit_summaries)"></span>
       </div>
       <p x-show="purgeResult" x-text="purgeResult"></p>
     </section>

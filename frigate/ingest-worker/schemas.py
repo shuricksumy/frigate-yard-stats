@@ -179,7 +179,7 @@ class TextSearchRequest(BaseModel):
     hours: float = 24
     object_types: list[str] | None = None
     camera: str | None = None
-    # None (default) searches both sightings and visit_sightings, unioned and re-ranked together.
+    # None (default) searches both sightings and visit_summaries, unioned and re-ranked together.
     source: Literal["events", "visits"] | None = None
     limit: int = 20
     # Cosine-distance cutoff (lower = stricter/more confident) -- without this, a query with fewer

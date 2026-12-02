@@ -44,7 +44,6 @@ def run_embedding_backfill(limit: int) -> dict:
 
     result = {
         "sightings_processed": 0, "sightings_updated": 0,
-        "visit_sightings_processed": 0, "visit_sightings_updated": 0,
         "visit_summaries_processed": 0, "visit_summaries_updated": 0,
     }
 
@@ -54,16 +53,6 @@ def run_embedding_backfill(limit: int) -> dict:
         if embedding is not None:
             db.update_sighting_embedding(row["id"], embedding)
             result["sightings_updated"] += 1
-
-    # visit_sightings backed the now-removed alert AI stage -- always empty going forward, but this
-    # loop is kept as harmless dead code (nothing to process, same "deprecated, not removed" stance
-    # schema.sql itself takes for that table).
-    for row in db.get_visit_sightings_missing_embedding(limit):
-        result["visit_sightings_processed"] += 1
-        embedding = llm.embed_text(row["description"])
-        if embedding is not None:
-            db.update_visit_sighting_embedding(row["id"], embedding)
-            result["visit_sightings_updated"] += 1
 
     for row in db.get_visit_summaries_missing_embedding(limit):
         result["visit_summaries_processed"] += 1

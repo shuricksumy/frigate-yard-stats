@@ -8,7 +8,7 @@
 
 CREATE SCHEMA IF NOT EXISTS yard_stats;
 
--- Backs sightings.embedding/visit_sightings.embedding (see below) -- requires the
+-- Backs sightings.embedding/visit_summaries.embedding (see below) -- requires the
 -- pgvector/pgvector:pg16 Postgres image (see docker-compose.yml's postgres-projects service);
 -- plain postgres:16 doesn't ship this extension's .so.
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -38,45 +38,33 @@ CREATE TABLE IF NOT EXISTS yard_stats.visits (
   -- Durable reply-threading target for the visit's video/summary Telegram messages
   -- (TELEGRAM_ALERTS_MODE) -- same idea as raw_events.telegram_photo_message_id below.
   telegram_photo_message_id BIGINT,
-  -- Frigate's own review "best frame" timestamp -- stored for reference only, no longer read by
-  -- crop.build_visit_preview (see CLAUDE.md's "Visit preview" section for why that seek-based
-  -- approach was abandoned in favor of proportional sampling across the clip's own measured
-  -- duration).
+  -- Frigate's own review "best frame" timestamp -- stored for reference only, not read by any
+  -- code path.
   thumb_time DOUBLE PRECISION,
-  -- Fifth queue stage (VISIT_THUMB_CROP_ENABLED) -- a composite grid image (4 frames sampled
-  -- proportionally across the visit's own clip) plus a separate animated GIF for human preview
-  -- only. Separate artifacts from any linked raw_event's own crop_image_base64 -- see
-  -- crop.build_visit_preview / visit_thumb_worker.py.
-  crop_image_base64 TEXT,
-  preview_gif_base64 TEXT,
-  thumb_crop_status TEXT NOT NULL DEFAULT 'new'
-    CHECK (thumb_crop_status IN ('new', 'processing', 'retry', 'failed', 'done', 'skipped')),
-  thumb_crop_status_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  thumb_crop_attempt_count INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_visits_zone_ts ON yard_stats.visits (zone, start_ts);
 CREATE INDEX IF NOT EXISTS idx_visits_video_status ON yard_stats.visits (video_status);
-CREATE INDEX IF NOT EXISTS idx_visits_thumb_crop_status ON yard_stats.visits (thumb_crop_status);
 
--- DEPRECATED -- the alert AI stage (AI_ALERTS_ENABLED/alert_ai_worker.py) that used to populate
--- these columns was removed entirely: a visit's "alert" is now its own video plus its
--- individually-analyzed connected events (see raw_events.image_path below and CLAUDE.md's "Alert
--- AI stage" section for the full history), not a second gathered-image VLM call. These columns
--- stay in schema.sql, unwritten and unread by any code path, following this project's own
--- established precedent for the earlier visit-preview grid/GIF removal (see
--- visits.crop_image_base64/preview_gif_base64/thumb_crop_status below) -- dropping them is a
--- separate, deferred migration, not bundled with the removal itself.
-ALTER TABLE yard_stats.visits ADD COLUMN IF NOT EXISTS alert_ai_status TEXT NOT NULL DEFAULT 'new'
-  CHECK (alert_ai_status IN ('new', 'processing', 'retry', 'failed', 'done', 'skipped'));
-ALTER TABLE yard_stats.visits ADD COLUMN IF NOT EXISTS alert_ai_status_changed_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE yard_stats.visits ADD COLUMN IF NOT EXISTS alert_ai_attempt_count INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX IF NOT EXISTS idx_visits_alert_ai_status ON yard_stats.visits (alert_ai_status);
-
--- DEPRECATED, same reasoning as alert_ai_status above -- backed STORE_ALERT_IMAGES/
--- alert_images.py, both removed. Superseded by raw_events.image_path (see below), which persists
--- the events stage's own full-resolution crop instead.
-ALTER TABLE yard_stats.visits ADD COLUMN IF NOT EXISTS alert_image_paths TEXT;
+-- Removed features' leftover schema, dropped (CLAUDE.md's "Alert AI stage (removed)" / "Visit
+-- preview (removed)" sections): the visit preview grid/GIF stage (crop_image_base64,
+-- preview_gif_base64, thumb_crop_*) and the alert AI stage (alert_ai_*, alert_image_paths, and the
+-- visit_sightings table further below). Nothing has read or written any of these since those
+-- features were removed. IF EXISTS throughout, so this is a no-op on a fresh database and on every
+-- startup after the first one that drops them. DROP COLUMN also drops the columns' own indexes
+-- (idx_visits_thumb_crop_status/idx_visits_alert_ai_status). Destroys historical data
+-- permanently -- take a backup (backup-postgres-projects.sh) before deploying the first image
+-- that contains this.
+ALTER TABLE yard_stats.visits
+  DROP COLUMN IF EXISTS crop_image_base64,
+  DROP COLUMN IF EXISTS preview_gif_base64,
+  DROP COLUMN IF EXISTS thumb_crop_status,
+  DROP COLUMN IF EXISTS thumb_crop_status_changed_at,
+  DROP COLUMN IF EXISTS thumb_crop_attempt_count,
+  DROP COLUMN IF EXISTS alert_ai_status,
+  DROP COLUMN IF EXISTS alert_ai_status_changed_at,
+  DROP COLUMN IF EXISTS alert_ai_attempt_count,
+  DROP COLUMN IF EXISTS alert_image_paths;
 
 -- Visit summary stage (visit_summary_worker.py, profiles.yaml's top-level visit_summary: block) --
 -- a NEW, active stage (not deprecated like the two blocks above): once every raw_event linked to a
@@ -226,23 +214,13 @@ CREATE TABLE IF NOT EXISTS yard_stats.sightings (
 CREATE INDEX IF NOT EXISTS idx_sightings_raw_event ON yard_stats.sightings (raw_event_id);
 CREATE INDEX IF NOT EXISTS idx_sightings_object_label ON yard_stats.sightings (object_label);
 
--- DEPRECATED -- kept, unwritten and unread by any code path, same reasoning as
--- visits.alert_ai_status above: this backed the now-removed alert AI stage (one row per
--- alert-stage-analyzed visit, same universal shape as sightings above but keyed by visit_id).
-CREATE TABLE IF NOT EXISTS yard_stats.visit_sightings (
-  id SERIAL PRIMARY KEY,
-  visit_id INTEGER REFERENCES yard_stats.visits(id),
-  object_label TEXT,
-  description TEXT,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_visit_sightings_visit ON yard_stats.visit_sightings (visit_id);
-CREATE INDEX IF NOT EXISTS idx_visit_sightings_object_label ON yard_stats.visit_sightings (object_label);
+-- Backed the removed alert AI stage -- see the DROP COLUMN block near the top of this file.
+DROP TABLE IF EXISTS yard_stats.visit_sightings;
 
 -- One row per visit-summary-analyzed visit (visit_summary_worker.py) -- a synthesized text summary
 -- built from all of the visit's own already-produced per-event sightings (see
 -- db.get_sightings_for_visit), not a second image-analysis pass the way the now-removed alert AI
--- stage's visit_sightings above was. No object_label column (unlike sightings/visit_sightings) --
+-- stage's (since dropped) visit_sightings table was. No object_label column (unlike sightings) --
 -- a whole-visit summary isn't tied to one type, since a visit can group several distinct ones.
 CREATE TABLE IF NOT EXISTS yard_stats.visit_summaries (
   id SERIAL PRIMARY KEY,
@@ -266,11 +244,8 @@ CREATE INDEX IF NOT EXISTS idx_visit_summaries_visit ON yard_stats.visit_summari
 -- actually differing -- unlike this file's other statements, that ALTER can't safely be
 -- unconditional/idempotent, since it clears the column's data).
 ALTER TABLE yard_stats.sightings ADD COLUMN IF NOT EXISTS embedding vector(__EMBEDDING_DIMENSIONS__);
-ALTER TABLE yard_stats.visit_sightings ADD COLUMN IF NOT EXISTS embedding vector(__EMBEDDING_DIMENSIONS__);
 ALTER TABLE yard_stats.visit_summaries ADD COLUMN IF NOT EXISTS embedding vector(__EMBEDDING_DIMENSIONS__);
 CREATE INDEX IF NOT EXISTS idx_sightings_embedding ON yard_stats.sightings
-  USING hnsw (embedding vector_cosine_ops);
-CREATE INDEX IF NOT EXISTS idx_visit_sightings_embedding ON yard_stats.visit_sightings
   USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_visit_summaries_embedding ON yard_stats.visit_summaries
   USING hnsw (embedding vector_cosine_ops);

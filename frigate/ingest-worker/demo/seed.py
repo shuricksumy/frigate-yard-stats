@@ -1,5 +1,5 @@
 """Seeds the demo Postgres with a small, varied synthetic dataset -- events, visits,
-sightings/visit_sightings with deterministic embeddings, and a couple of tiny real mp4 clips for
+sightings/visit summaries with deterministic embeddings, and a couple of tiny real mp4 clips for
 the Video toggle."""
 import datetime
 import os

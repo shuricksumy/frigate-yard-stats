@@ -242,7 +242,7 @@ above to a subset of your data:
   type-scoped purge; omit `object_label` (the default) to keep covering visits too, same as before
   this param existed.
 - `camera` restricts to a single Frigate camera. Unlike `object_label`, this **does** apply to
-  visits/visit_sightings too — visit grouping is per-camera only, so a visit's own camera is
+  visits/visit_summaries too — visit grouping is per-camera only, so a visit's own camera is
   always a single, unambiguous value, with none of `object_label`'s multi-type-per-visit ambiguity.
 
 Both can be set at once (e.g. `object_label=car&camera=outside2`) to narrow to their intersection.
@@ -278,7 +278,7 @@ missed entirely.
 **Empty visits are swept automatically.** A visit groups several events, so deleting all of a
 visit's events would otherwise leave the visit row behind with nothing linked to it — still listed
 by `GET /visits`, still counted on the dashboard. Any visit left with no events at all is deleted
-too, along with its `visit_summaries`/`visit_sightings` rows and stored clip. A visit that keeps at
+too, along with its `visit_summaries` rows and stored clip. A visit that keeps at
 least one event is untouched. The preview's `visits` count tells you how many would be swept.
 
 Deletion is permanent and takes the events' `sightings` (AI analysis text and embeddings) and any
@@ -411,7 +411,7 @@ sub-path handling lives here instead, so any reverse proxy works the same way.
 Requires `postgres-projects` to run the `pgvector/pgvector:pg16` image (already the default in
 `docker-compose.yml`) rather than plain `postgres:16` — `schema.sql`'s `CREATE EXTENSION IF NOT
 EXISTS vector` needs that extension actually present in the image. No `ingest-worker` env var
-turns this on/off by itself — the universal `sightings`/`visit_sightings` tables gain a nullable
+turns this on/off by itself — the `sightings`/`visit_summaries` tables gain a nullable
 `embedding` column either way; it just stays empty until something (the internal AI stage below, or
 a custom n8n workflow) actually sends one via `POST /sightings`. `POST
 /search/semantic` is the read side — cosine-similarity search over whatever sightings do have an
@@ -430,7 +430,7 @@ that stage for anything else — it's the only thing this endpoint needs from th
 [`web-ui.md`](web-ui.md)) — unlike `POST /search/semantic` above, it takes plain query text
 instead of a pre-computed embedding, since a browser can't call the embedding backend directly.
 `ingest-worker` embeds the text server-side (same backend/model as everything else here) and ranks
-across **both** `sightings` and `visit_sightings` together (or just one, via an optional `source`
+across **both** `sightings` and `visit_summaries` together (or just one, via an optional `source`
 param the UI itself doesn't expose). Same `LLAMA_PROXY_BASE_URL`/`LLAMA_PROXY_EMBED_PATH`
 requirement as the backfill endpoint above — a 502 response means that backend is unreachable or
 misconfigured, surfaced in the UI as an error banner rather than a silent empty result.
@@ -481,7 +481,7 @@ never every mapped type unconditionally. See "Per-object-type overrides" below.
 - `EMBEDDING_DIMENSIONS` (default `1024`) — must match the output size of whatever model is loaded
   behind `LLAMA_PROXY_EMBED_PATH` (e.g. `1024` for Qwen3-Embedding-0.6B-GGUF, `768` for
   nomic-embed-text-v1.5). Sizes the pgvector `embedding` columns on `sightings`/
-  `visit_sightings`. Changing this after sightings already have embeddings stored clears them (a
+  `visit_summaries`. Changing this after sightings already have embeddings stored clears them (a
   different model's vectors are an incomparable vector space regardless of dimension) — re-run
   `POST /embeddings/backfill?confirm=true` afterwards. Stays a plain `.env` setting even though it's
   arguably "technical" — `db.ensure_schema()` reads it before `profiles.yaml` is even loaded, and

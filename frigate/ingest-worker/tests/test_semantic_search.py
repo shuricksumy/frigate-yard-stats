@@ -188,7 +188,7 @@ def test_semantic_search_combined_visits_only(conn_ok):
         results = db.semantic_search_combined(_vec(1.0), object_types=["car"], limit=10, source="visits")
         assert all(r["kind"] == "visit" for r in results)
         assert visit_id in {r["id"] for r in results}
-        # ai_status reflects visits.alert_ai_status ('done', set by complete_visit_sighting) --
+        # ai_status reflects visits.summary_status ('done', set by complete_visit_summary) --
         # has_image/has_video are false here since this test never runs the actual video worker or
         # gives the representative event its own crop.
         row = next(r for r in results if r["id"] == visit_id)
