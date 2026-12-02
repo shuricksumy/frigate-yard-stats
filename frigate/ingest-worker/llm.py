@@ -73,6 +73,17 @@ def _llama_proxy_chat_request(type_config: dict, prompt: str, images: list[str],
         json={
             "messages": [{"role": "user", "content": content}],
             "temperature": 0,
+            # Always capped: llama.cpp's own default is unlimited (-1), and a reasoning model
+            # (e.g. Qwen3/3.5) with thinking on and temperature 0 can loop in its reasoning until
+            # the whole context fills -- confirmed in production: one call generated 6,700+
+            # tokens at ~6 tok/s, long after this side had timed out, and since the server
+            # effectively runs one request at a time it stalled every other stage behind it.
+            "max_tokens": type_config.get("max_tokens", config.AI_STAGE_DEFAULT_MAX_TOKENS),
+            # Thinking off unless a stage opts in (enable_thinking: true in profiles.yaml): a
+            # one-paragraph description or report gains little from it and it multiplies the
+            # output length. Passed to the model's chat template -- a template that doesn't use
+            # the variable just ignores it.
+            "chat_template_kwargs": {"enable_thinking": bool(type_config.get("enable_thinking", False))},
         },
         headers=headers,
         timeout=timeout,

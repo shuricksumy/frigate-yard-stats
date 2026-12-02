@@ -332,9 +332,10 @@ OPENAI_BASE_URL = _env("OPENAI_BASE_URL", "https://api.openai.com").rstrip("/")
 ANTHROPIC_API_KEY = _env("ANTHROPIC_API_KEY", "")
 ANTHROPIC_BASE_URL = _env("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/")
 ANTHROPIC_VERSION = _env("ANTHROPIC_VERSION", "2023-06-01")
-# Claude's Messages API requires max_tokens on every request (OpenAI/llama_slot_proxy don't) --
-# this is the fallback for a `provider: anthropic` type that doesn't set its own `max_tokens`
-# (same two-tier shape timeout_seconds already has: per-type value if set, else this constant).
+# Answer-length cap for every model call that doesn't set its own `max_tokens` (per type, or in
+# visit_summary:/reports:). Claude's Messages API requires one on every request; llama_proxy calls
+# send it too, since llama.cpp's own default is unlimited and a looping reasoning model would
+# otherwise generate until its context fills (see llm._llama_proxy_chat_request).
 AI_STAGE_DEFAULT_MAX_TOKENS = 1024
 # Which backend _embed_text/embed_query_text call -- "llama_proxy" (default, unchanged behavior)
 # or "openai". Independent of the chat provider(s) profiles.yaml routes individual object types to

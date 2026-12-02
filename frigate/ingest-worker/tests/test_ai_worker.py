@@ -641,3 +641,34 @@ def test_run_embedding_backfill_updates_rows_missing_embedding(conn_ok, monkeypa
     finally:
         _cleanup_event(vehicle_event_id)
         _cleanup_event(person_event_id)
+
+
+# ---- llama_proxy: runaway-generation guards ----
+
+def _capture_llama_proxy(monkeypatch, type_config, images):
+    monkeypatch.setattr(config, "LLAMA_PROXY_BASE_URL", "http://llama.test:8090")
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured.update(url=url, json=json)
+        return _Resp(_chat_response("ok"))
+
+    monkeypatch.setattr(llm.requests, "post", fake_post)
+    llm.chat_request(type_config, "describe it", images, 30)
+    return captured["json"]
+
+
+def test_llama_proxy_always_caps_max_tokens_and_disables_thinking(monkeypatch):
+    # Production: a reasoning model with thinking on, temperature 0 and llama.cpp's unlimited
+    # default looped for 6,700+ tokens and stalled every stage behind it.
+    body = _capture_llama_proxy(monkeypatch, {"chat_path": "/video/v1/chat/completions"}, ["aGVsbG8="])
+    assert body["max_tokens"] == config.AI_STAGE_DEFAULT_MAX_TOKENS
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_llama_proxy_max_tokens_and_thinking_are_configurable(monkeypatch):
+    body = _capture_llama_proxy(
+        monkeypatch, {"chat_path": "/x", "max_tokens": 2048, "enable_thinking": True}, [],
+    )
+    assert body["max_tokens"] == 2048
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}

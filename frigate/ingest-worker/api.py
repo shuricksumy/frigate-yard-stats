@@ -1,4 +1,5 @@
 import base64
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -26,6 +27,8 @@ from auth import require_api_key, require_api_key_header_or_query
 # Set once by main.py right after profiles.yaml is loaded (same pattern mqtt_ingest.py's own
 # module-level _profile already uses) -- lets /admin/overview resolve real per-deployment
 # profiles.yaml settings instead of only ever showing config.py's hardcoded fallback constants.
+logger = logging.getLogger(__name__)
+
 _profile: dict | None = None
 
 
@@ -506,6 +509,7 @@ def preview_scheduled_report(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0]))
     except Exception as exc:
+        llm.log_call_failure(logger, "On-demand report (group=%s camera=%s) failed", group, camera)
         raise HTTPException(status_code=502, detail=f"Report generation failed: {exc}")
     if send:
         result["telegram_message_id"] = telegram.send_text(result["text"])

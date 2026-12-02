@@ -38,11 +38,12 @@ PER_TYPE_KEYS = {
     "store_video_events", "store_video_alerts",
 }
 # Only meaningful on an object_types.<label> entry (the AI stage's own model/prompt routing).
-TYPE_ONLY_KEYS = {"chat_path", "timeout_seconds", "event_prompt", "alert_prompt", "provider", "model", "max_tokens"}
+TYPE_ONLY_KEYS = {"chat_path", "timeout_seconds", "event_prompt", "alert_prompt", "provider", "model", "max_tokens",
+                  "enable_thinking"}
 # Global technical tuning knobs (config.apply_profile_defaults).
 DEFAULTS_ONLY_KEYS = set(config._PROFILE_DEFAULTS_MAP.values())
 
-LLM_KEYS = {"provider", "model", "chat_path", "max_tokens", "timeout_seconds"}
+LLM_KEYS = {"provider", "model", "chat_path", "max_tokens", "timeout_seconds", "enable_thinking"}
 VISIT_SUMMARY_KEYS = LLM_KEYS | {
     "enabled", "parallel_limit", "stale_minutes", "max_attempts", "poll_interval_seconds",
     "max_age_hours", "prompt",
@@ -58,7 +59,7 @@ TELEGRAM_MODES = {"none", "image", "video", "all"}
 PROVIDERS = {"llama_proxy", "openai", "anthropic"}
 BOOL_KEYS = {
     "ai_events_stage_enabled", "store_event_images", "store_video_events", "store_video_alerts",
-    "enabled", "per_camera", "send_when_empty",
+    "enabled", "per_camera", "send_when_empty", "enable_thinking",
 }
 STRING_KEYS = {"event_prompt", "alert_prompt", "report_prompt", "prompt", "chat_path", "model", "timezone", "title"}
 # Numbers that may also be null (= no limit).

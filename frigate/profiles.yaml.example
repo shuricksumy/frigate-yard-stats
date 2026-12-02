@@ -293,6 +293,13 @@ object_types:
     # near the top of this file -- swap the chat_path line above for shape 2's (openai) or
     # shape 3's (anthropic) keys to route THIS type to a hosted provider instead.
     #
+    # Answer-length cap and reasoning ("thinking") switch -- both apply to every provider/stage
+    # (also settable in visit_summary: and reports:). Thinking is OFF unless set true here: a
+    # reasoning model (e.g. Qwen3/3.5) with thinking on can loop for thousands of tokens on one
+    # image and block every other request on the model. max_tokens also stops such a loop; it
+    # counts the reasoning too, so raise it if you turn thinking on.
+    # max_tokens: 1024
+    # enable_thinking: false
     # Example overrides (commented out -- uncomment/edit to actually use). Left here as a
     # discoverable template rather than only described in prose above.
     # telegram_events_mode: image
@@ -429,7 +436,8 @@ object_types:
 #   provider: llama_proxy          # or openai / anthropic -- see object_types.car's comment above
 #   chat_path: /REPLACE_WITH_SUMMARY_SLOT/v1/chat/completions
 #   # model: gpt-4o                 # openai/anthropic only
-#   # max_tokens: 512                # anthropic only
+#   # max_tokens: 512                # answer-length cap (default 1024), every provider
+#   # enable_thinking: false         # reasoning off by default -- see object_types.car
 #   # A text-only call, but it shares the model slot with the image analyses -- when that slot is
 #   # busy, this request waits in its queue, so give it the same patience as the image calls
 #   # (a local model under load can need several minutes).
@@ -468,6 +476,7 @@ object_types:
 #   provider: llama_proxy            # or openai / anthropic -- same keys as visit_summary
 #   chat_path: /REPLACE_WITH_SUMMARY_SLOT/v1/chat/completions
 #   timeout_seconds: 180             # a 24h window is a long prompt; raise for a slow local model
+#   # max_tokens: 1024               # report length cap; enable_thinking: false by default too
 #   stale_minutes: 15                # keep above timeout_seconds (same reason as visit_summary)
 #   max_attempts: 3
 #   max_delay_minutes: 120
