@@ -9,6 +9,7 @@ import alert_video_worker
 import config
 import crop_worker
 import db
+import hourly_summaries
 import mqtt_ingest
 import profile_config
 import profile_validator
@@ -82,6 +83,12 @@ def main():
         ).start()
     # Scheduled Telegram reports -- top-level `reports:` block, same plain on/off lookup as
     # visit_summary above; what/when to report is per object type (see scheduled_reports.py).
+    # Hourly digests -- collected whenever reports are on (unless reports.hourly_summaries: false);
+    # scheduled reports are written from them.
+    if hourly_summaries.hourly_enabled(scheduled_reports.reports_config(profile)):
+        threading.Thread(
+            target=hourly_summaries.run_forever, args=(profile,), name="hourly_summaries", daemon=True,
+        ).start()
     if scheduled_reports.reports_config(profile).get("enabled"):
         threading.Thread(
             target=scheduled_reports.run_forever, args=(profile,), name="scheduled_reports", daemon=True,

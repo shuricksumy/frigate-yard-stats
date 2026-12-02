@@ -142,6 +142,16 @@ function adminApp() {
     aiReportError: "",
     aiReportResult: "",
     aiReportResultMeta: "",
+    aiReportSource: "hourly",
+
+    // Hourly digests -- GET /reports/hourly (hourly_summaries.py).
+    hourly: null,
+    hourlyHours: 24,
+    hourlyCamera: "",
+    hourlyLoading: false,
+    hourlyError: "",
+    hourlyDetail: null,
+    hourlyRegenerating: false,
 
     fmtBytes,
     fmtNum,
@@ -262,6 +272,126 @@ function adminApp() {
         this._get("/cameras").then((d) => { this.cameras = d.cameras || []; }).catch(() => {});
       }
       this._get("/reports/scheduled").then((d) => { this.aiReportConfig = d; }).catch(() => {});
+      this.loadHourly();
+    },
+
+    // ---- Hourly digests ----
+
+    async loadHourly() {
+      this.hourlyLoading = true;
+      this.hourlyError = "";
+      try {
+        const params = new URLSearchParams({ hours: String(this.hourlyHours) });
+        if (this.hourlyCamera) params.set("camera", this.hourlyCamera);
+        this.hourly = await this._get("/reports/hourly?" + params);
+      } catch (e) {
+        this.hourlyError = "Failed to load hourly digests: " + e.message;
+      } finally {
+        this.hourlyLoading = false;
+      }
+    },
+
+    // Display order and wording for each cell state (see hourly_summaries.coverage).
+    hourlyStates: [
+      { key: "done", label: "Ready" },
+      { key: "no_text", label: "No AI text" },
+      { key: "stale", label: "Updating" },
+      { key: "pending", label: "Queued" },
+      { key: "collecting", label: "Hour in progress" },
+      { key: "processing", label: "Generating" },
+      { key: "retry", label: "Retrying" },
+      { key: "failed", label: "Failed" },
+      { key: "off", label: "Not reported" },
+    ],
+
+    hourlyStateLabel(state) {
+      const s = this.hourlyStates.find((x) => x.key === state);
+      return s ? s.label : "No events";
+    },
+
+    _tzOpts(extra) {
+      return Object.assign({ timeZone: (this.hourly && this.hourly.timezone) || undefined }, extra);
+    },
+
+    hourlyHourLabel(iso) {
+      return new Date(iso).toLocaleTimeString([], this._tzOpts({ hour: "2-digit", hourCycle: "h23" }));
+    },
+
+    hourlyIsDayStart(iso) {
+      return this.hourlyHourLabel(iso) === "00";
+    },
+
+    hourlyDayLabel(iso) {
+      return new Date(iso).toLocaleDateString([], this._tzOpts({ day: "2-digit", month: "short" }));
+    },
+
+    // One row per camera x object type, one cell per hour (empty when nothing happened).
+    hourlyRows() {
+      if (!this.hourly) return [];
+      const byRow = new Map();
+      for (const c of this.hourly.cells) {
+        const key = c.camera + "\u0000" + c.object_type;
+        if (!byRow.has(key)) byRow.set(key, { camera: c.camera, object_type: c.object_type, cells: new Map() });
+        byRow.get(key).cells.set(new Date(c.hour_start).getTime(), c);
+      }
+      const rows = [...byRow.values()].sort((a, b) =>
+        a.camera.localeCompare(b.camera) || a.object_type.localeCompare(b.object_type));
+      return rows.map((r) => ({
+        key: r.camera + "·" + r.object_type,
+        camera: r.camera,
+        object_type: r.object_type,
+        cells: this.hourly.hours.map((h) => r.cells.get(new Date(h).getTime()) || { state: "empty", hour_start: h }),
+      }));
+    },
+
+    hourlyCellTitle(row, cell) {
+      const when = this.hourlyDayLabel(cell.hour_start) + " " + this.hourlyHourLabel(cell.hour_start) + ":00";
+      if (cell.state === "empty") return when + " -- no events";
+      let t = `${when} · ${row.camera} · ${row.object_type}\n${this.hourlyStateLabel(cell.state)}`;
+      t += ` · ${cell.event_count} event${cell.event_count === 1 ? "" : "s"}, ${cell.sighting_count} with AI text`;
+      if (cell.pending_ai) t += ` · ${cell.pending_ai} still being analysed`;
+      return t;
+    },
+
+    async openHourlyCell(row, cell) {
+      if (cell.state === "empty") return;
+      this.hourlyDetail = { row, cell, summary: null, loading: !!cell.summary_id };
+      if (!cell.summary_id) return;
+      try {
+        const d = await this._get("/reports/hourly/" + cell.summary_id);
+        if (this.hourlyDetail && this.hourlyDetail.cell === cell) {
+          this.hourlyDetail = Object.assign({}, this.hourlyDetail, { summary: d, loading: false });
+        }
+      } catch (e) {
+        this.hourlyDetail = Object.assign({}, this.hourlyDetail, { loading: false, error: e.message });
+      }
+    },
+
+    hourlyDetailTitle() {
+      const d = this.hourlyDetail;
+      if (!d) return "";
+      const start = d.cell.hour_start;
+      const end = new Date(new Date(start).getTime() + 3600 * 1000).toISOString();
+      return `${d.row.camera} · ${d.row.object_type} · ${this.hourlyDayLabel(start)} ` +
+        `${this.hourlyHourLabel(start)}:00–${this.hourlyHourLabel(end)}:00`;
+    },
+
+    async regenerateHourly() {
+      const d = this.hourlyDetail;
+      if (!d || !d.cell.summary_id) return;
+      this.hourlyRegenerating = true;
+      try {
+        const r = await fetch(apiUrl(`/reports/hourly/${d.cell.summary_id}/regenerate`), {
+          method: "POST", headers: this._headers(),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        this.hourlyDetail = null;
+        await this.loadHourly();
+      } catch (e) {
+        this.hourlyDetail = Object.assign({}, d, { error: "Regenerate failed: " + e.message });
+      } finally {
+        this.hourlyRegenerating = false;
+      }
     },
 
     aiReportGroups() {
@@ -289,6 +419,7 @@ function adminApp() {
       try {
         const params = new URLSearchParams({
           camera: this.aiReportCamera, group: this.aiReportGroup, send: String(this.aiReportSend),
+          source: this.aiReportSource,
         });
         const [kind, value] = this.aiReportFrame.split(":");
         if (kind === "s" && this.aiReportSchedules().some((s) => s.name === value)) {
@@ -305,6 +436,7 @@ function adminApp() {
         // <b>/<i> header) -- render it the way Telegram would, newlines as line breaks.
         this.aiReportResult = (d.text || "").replace(/\n/g, "<br>");
         let meta = "Window: " + new Date(d.window_start).toLocaleString() + " – " + new Date(d.window_end).toLocaleString();
+        if (d.input_info) meta += " · built from " + d.input_info;
         if (this.aiReportSend) {
           meta += d.telegram_message_id ? " · sent to Telegram" : " · Telegram send FAILED (check bot token/chat id)";
         }

@@ -177,6 +177,14 @@ def fake_backend(monkeypatch):
     monkeypatch.setattr(sr.db, "fail_scheduled_report",
                         lambda rid, max_attempts: state["rows"][rid].update(status="retry"))
     monkeypatch.setattr(sr.llm, "chat_request", chat)
+    # Hourly digests: none stored, nothing missing, so reports build from raw sightings
+    # immediately (the digest-specific behavior is covered in test_hourly_summaries.py).
+    state["digests"] = []
+    state["missing"] = 0
+    monkeypatch.setattr(sr.db, "get_hourly_summaries_for_window", lambda *a, **k: state["digests"])
+    monkeypatch.setattr(sr.db, "count_missing_hourly", lambda *a, **k: state["missing"])
+    monkeypatch.setattr(sr.db, "scheduled_report_exists", lambda *a, **k: False)
+    monkeypatch.setattr(sr.db, "set_scheduled_report_input_info", lambda rid, info: state.setdefault("info", {}).update({rid: info}))
     monkeypatch.setattr(sr.telegram, "send_text", lambda text: state["sent"].append(text) or 42)
     return state
 

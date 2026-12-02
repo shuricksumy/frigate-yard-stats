@@ -919,6 +919,63 @@ never recorded, so it can't suppress the real send. Works with no schedules/`ena
 (an implicit "all" group with the `defaults:` prompt). Backs the admin dashboard's **AI report**
 card (time-frame/camera/group selectors, "Also send to Telegram", inline result, recent sends).
 
+### Hourly digests (`hourly_summaries.py`) -- what scheduled reports are written from
+
+Sending every raw sighting of a report window to the model didn't scale. Production data from a
+camera overlooking a parking area made this concrete: in 24 hours it had 76 car sightings, mostly
+the same few parked cars re-detected for hours. Every description also re-described the
+neighbouring cars, and the plate OCR differed each time ("24-D 5831" / "240 SRB" / "240 583").
+Embedding similarity of consecutive sightings removed almost nothing (76 -> 73 at cosine distance
+0.10), because the wording varies too. A 9B local model at ~6 tok/s then had to chew through
+10k+ token prompts.
+
+So, while reports are enabled (`hourly_enabled`: `reports.enabled` and `reports.hourly_summaries`
+not false), a fifth text-only LLM caller writes one digest per **(camera, object type, UTC hour)**
+into `yard_stats.hourly_summaries`. Scheduled and on-demand reports read the digests.
+
+- **Claiming.** `db.get_hourly_candidates` and `db.claim_hourly_summary` decide what to digest,
+  stateless apart from the table. A bucket (`_HOUR_BUCKETS_SQL`: raw_events grouped by camera,
+  objects and UTC hour, with sighting and pending-AI counts) becomes a candidate when it has no
+  row, a `retry` older than 5 min, a stale `processing` row, or a done/skipped row whose
+  `sighting_count` is lower than the bucket's current count. The last case is the self-healing
+  path for late AI analyses: no hook in `complete_sighting` is needed, unlike the visit summary
+  stage. The claim is the same `INSERT ... ON CONFLICT DO UPDATE WHERE` exactly-once shape as
+  `claim_scheduled_report`.
+- **Timing.** A bucket is held back while any of its events of an AI-enabled type are still
+  new/processing/retry, until `hourly_max_wait_minutes` past the hour's end. Types without AI
+  never count as pending; otherwise their eternally-`new` rows would hold every hour. Hours are
+  only claimed once they end `hourly_settle_minutes` ago, within `hourly_backfill_hours`, newest
+  first.
+- **Digest input and storage.** The input gives each sighting's duration (parked vs. drive-by)
+  and the previous hour's digest as context. The prompt is per type (`report_hourly_prompt`,
+  `profile_config.report_hourly_prompt`, fallback `config.REPORT_HOURLY_DEFAULT_PROMPT`). An hour
+  with events but no AI text is stored `skipped`, with counts.
+- **Which types.** `reported_type_filter` covers every type any report group covers. "All except
+  the opted-out types" keeps unmentioned labels in, the same include/exclude reasoning as
+  `store_video_events_claim_filter`. With no groups at all (on-demand only), every type is
+  digested.
+- **Reports.** `scheduled_reports.generate_report_text(..., source="hourly"|"raw")` reads finished
+  digests for hours lying **entirely** inside the window (`get_hourly_summaries_for_window`).
+  `uncovered_sightings` keeps raw lines only for hours without one, which includes partial edge
+  hours of a window that isn't hour-aligned. Before claiming a not-yet-claimed window,
+  `_waiting_for_digests` holds the report back while `count_missing_hourly` > 0, for up to
+  `wait_for_hourly_minutes` after `send_at`. The report records `scheduled_reports.input_info`
+  (what it was built from). `source=raw` on the preview endpoint, and the admin card's "Raw
+  events", is the explicit exception.
+- **Admin and API.** `GET /reports/hourly` returns `hourly_summaries.coverage`: per-cell display
+  states plus totals. The **Hourly digests** card renders it as a camera·type × hour grid
+  (`hourlyRows`, cells keyed by epoch ms, since the API's and psycopg2's ISO offsets can differ).
+  Clicking a cell loads `GET /reports/hourly/{id}`; **Regenerate** calls
+  `POST .../regenerate` (status `retry` with a back-dated `status_changed_at`, so the 5-minute
+  retry wait doesn't apply).
+- **Retention.** Rows follow `RETENTION_MONTHS`.
+
+The LLM endpoint is the `reports:` block's. Every llama_proxy call now sends `max_tokens` (default
+1024; digests use `hourly_max_tokens`, 400) and `chat_template_kwargs: {enable_thinking: false}`,
+unless a stage sets `enable_thinking: true`. This was found live: Qwen3.5 with thinking on,
+temperature 0 and llama.cpp's unlimited default looped for 8k+ tokens on one request. The server
+effectively runs one request at a time, so it stalled every other stage.
+
 ### Cloud VLM providers (OpenAI / Claude) as an alternative to `llama_slot_proxy`
 
 `ai_worker.py` originally spoke exactly one wire shape for its chat call -- `llama_slot_proxy`'s
@@ -2231,6 +2288,8 @@ why `camera` (unlike `object_label`) also scopes visits.
   tied to one type. Carries its own nullable `embedding vector(N)` + HNSW index for the Search
   tab/`q` filter, same shape as `sightings`. Both carry a generated, GIN-indexed `tsvector`
   (`description_tsv`/`summary_tsv`) for the Search tab's keyword matching.
+- `hourly_summaries` — one AI digest per (camera, object type, UTC hour) while reports are on
+  (see "Hourly digests" above); `sighting_count` drives the rebuild-on-late-analysis path.
 - `scheduled_reports` — one row per scheduled Telegram report window actually generated (see
   "Scheduled Telegram reports" above); its UNIQUE `(group_key, schedule_name, camera,
   window_start)` key is what makes each send exactly-once.

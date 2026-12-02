@@ -568,10 +568,10 @@
           Time frame
           <select x-model="aiReportFrame">
             <template x-for="h in [1, 3, 6, 12, 24]" :key="h">
-              <option :value="'h:' + h" x-text="'Last ' + h + ' hour' + (h > 1 ? 's' : '')"></option>
+              <option :value="'h:' + h" :selected="aiReportFrame === 'h:' + h" x-text="'Last ' + h + ' hour' + (h > 1 ? 's' : '')"></option>
             </template>
             <template x-for="s in aiReportSchedules()" :key="s.name">
-              <option :value="'s:' + s.name" x-text="'Last ' + s.name + ' (' + s.start + '–' + s.end + ')'"></option>
+              <option :value="'s:' + s.name" :selected="aiReportFrame === 's:' + s.name" x-text="'Last ' + s.name + ' (' + s.start + '–' + s.end + ')'"></option>
             </template>
           </select>
         </label>
@@ -588,8 +588,15 @@
           Report
           <select x-model="aiReportGroup" @change="aiReportFrame = aiReportFrame.startsWith('s:') ? 'h:24' : aiReportFrame">
             <template x-for="g in aiReportGroups()" :key="g.key">
-              <option :value="g.key" x-text="g.label"></option>
+              <option :value="g.key" :selected="aiReportGroup === g.key" x-text="g.label"></option>
             </template>
+          </select>
+        </label>
+        <label title="Hourly digests: the report is written from the stored one-per-hour summaries (fast, same as the scheduled reports). Raw events: every individual sighting goes to the model -- slow on a busy window; use only when the digests are missing or look wrong.">
+          Source
+          <select x-model="aiReportSource">
+            <option value="hourly">Hourly digests (recommended)</option>
+            <option value="raw">Raw events (slow)</option>
           </select>
         </label>
         <label class="checkbox-label">
@@ -607,7 +614,7 @@
       <details x-show="aiReportConfig && aiReportConfig.recent && aiReportConfig.recent.length" class="ai-report-recent">
         <summary>Recent scheduled reports</summary>
         <table class="admin-table">
-          <thead><tr><th>Window</th><th>Report</th><th>Camera</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Window</th><th>Report</th><th>Camera</th><th>Status</th><th>Built from</th><th></th></tr></thead>
           <tbody>
             <template x-for="r in (aiReportConfig && aiReportConfig.recent) || []" :key="r.id">
               <tr>
@@ -615,12 +622,113 @@
                 <td x-text="r.schedule_name + (r.group_key !== 'all' ? ' (' + r.group_key + ')' : '')"></td>
                 <td x-text="r.camera === '*' ? 'all' : r.camera"></td>
                 <td x-text="r.status"></td>
+                <td x-text="r.input_info || ''"></td>
                 <td><button x-show="r.report_text" @click="aiReportResult = r.report_text.replace(/\n/g, '<br>'); aiReportResultMeta = 'Scheduled report #' + r.id">View</button></td>
               </tr>
             </template>
           </tbody>
         </table>
       </details>
+    </section>
+
+    <!-- ============ Hourly digests (what scheduled reports are written from) ============ -->
+    <section class="admin-card">
+      <h2>Hourly digests</h2>
+      <p class="status-line">
+        While reports are on, one short AI digest is stored per camera, object type and hour, about
+        <span x-text="hourly ? hourly.settings.hourly_settle_minutes : 15"></span> min after the hour
+        ends. Scheduled reports are written from these digests instead of from every single
+        sighting, so repeats such as a parked car detected over and over are merged once, per hour.
+        Click a cell to read a digest.
+      </p>
+      <p class="status-line bad-text" x-show="hourly && !hourly.enabled">
+        Not collecting: hourly digests are only built while reports are enabled
+        (profiles.yaml <code>reports: enabled: true</code>
+        <span x-show="hourly && hourly.reports_enabled">-- and <code>hourly_summaries</code> isn't false</span>).
+      </p>
+      <div class="admin-row">
+        <label>
+          Show
+          <select x-model.number="hourlyHours" @change="loadHourly()">
+            <option :value="24">Last 24 hours</option>
+            <option :value="48">Last 48 hours</option>
+            <option :value="168">Last 7 days</option>
+          </select>
+        </label>
+        <label>
+          Camera
+          <select x-model="hourlyCamera" @change="loadHourly()">
+            <option value="">All cameras</option>
+            <template x-for="c in cameras" :key="c">
+              <option :value="c" x-text="c"></option>
+            </template>
+          </select>
+        </label>
+        <button @click="loadHourly()" :disabled="hourlyLoading" x-text="hourlyLoading ? 'Loading…' : 'Refresh'"></button>
+      </div>
+      <p class="status-line bad-text" x-show="hourlyError" x-text="hourlyError"></p>
+      <div class="hourly-legend" x-show="hourly">
+        <template x-for="s in hourlyStates" :key="s.key">
+          <span class="hourly-legend-item" x-show="hourly && hourly.totals[s.key]">
+            <span class="hcell" :class="'hs-' + s.key"></span>
+            <span x-text="s.label + ' ' + (hourly ? hourly.totals[s.key] : '')"></span>
+          </span>
+        </template>
+        <span class="status-line" x-show="hourly && !hourly.cells.length">No events in this range.</span>
+      </div>
+      <div class="hourly-grid-wrap" x-show="hourly && hourly.cells.length">
+        <table class="hourly-grid">
+          <thead>
+            <tr>
+              <th class="hourly-row-head"></th>
+              <template x-for="h in (hourly ? hourly.hours : [])" :key="h">
+                <th :class="{ 'day-start': hourlyIsDayStart(h) }"
+                    :title="hourlyDayLabel(h) + ' ' + hourlyHourLabel(h) + ':00'">
+                  <span x-text="hourlyIsDayStart(h) ? hourlyDayLabel(h) : (Number(hourlyHourLabel(h)) % 3 === 0 ? hourlyHourLabel(h) : '')"></span>
+                </th>
+              </template>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="row in hourlyRows()" :key="row.key">
+              <tr>
+                <th class="hourly-row-head" x-text="row.camera + ' · ' + row.object_type"></th>
+                <template x-for="cell in row.cells" :key="cell.hour_start">
+                  <td :class="{ 'day-start': hourlyIsDayStart(cell.hour_start) }">
+                    <button class="hcell" :class="['hs-' + cell.state, hourlyDetail && hourlyDetail.cell === cell ? 'selected' : '']"
+                            :title="hourlyCellTitle(row, cell)" @click="openHourlyCell(row, cell)"
+                            :disabled="cell.state === 'empty'"></button>
+                  </td>
+                </template>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+      <div class="hourly-detail" x-show="hourlyDetail">
+        <template x-if="hourlyDetail">
+          <div>
+            <div class="hourly-detail-head">
+              <strong x-text="hourlyDetailTitle()"></strong>
+              <span class="flag" :class="'hs-' + hourlyDetail.cell.state" x-text="hourlyStateLabel(hourlyDetail.cell.state)"></span>
+              <span class="status-line" x-text="hourlyDetail.cell.event_count + (hourlyDetail.cell.event_count === 1 ? ' event, ' : ' events, ') + hourlyDetail.cell.sighting_count + ' with AI text' + (hourlyDetail.cell.pending_ai ? ', ' + hourlyDetail.cell.pending_ai + ' still being analysed' : '')"></span>
+              <button class="link-button" @click="hourlyDetail = null">Close</button>
+            </div>
+            <p class="status-line" x-show="hourlyDetail.loading">Loading…</p>
+            <p class="status-line bad-text" x-show="hourlyDetail.error" x-text="hourlyDetail.error"></p>
+            <p class="hourly-summary-text" x-show="hourlyDetail.summary && hourlyDetail.summary.summary" x-text="hourlyDetail.summary && hourlyDetail.summary.summary"></p>
+            <p class="status-line" x-show="!hourlyDetail.cell.summary_id" x-text="{
+                pending: 'Not digested yet -- it is queued and will be built within a few minutes' + (hourlyDetail.cell.pending_ai ? ', once its events have been analysed.' : '.'),
+                collecting: 'This hour is still in progress (or within the settle delay) -- its digest is built shortly after it ends.',
+                off: 'This object type is not covered by any scheduled report (report_schedules: []), so it is never digested.',
+              }[hourlyDetail.cell.state] || ''"></p>
+            <p class="status-line" x-show="hourlyDetail.cell.state === 'no_text'">These events had no AI description (not analysed, skipped or failed), so there was nothing to digest. Their counts still appear in reports.</p>
+            <p class="status-line" x-show="hourlyDetail.cell.state === 'stale'">More sightings were analysed after this digest was written -- it is being rebuilt automatically.</p>
+            <button x-show="hourlyDetail.cell.summary_id" @click="regenerateHourly()" :disabled="hourlyRegenerating"
+                    title="Rebuild this hour's digest on the next tick (about a minute) -- e.g. after changing report_hourly_prompt">Regenerate</button>
+          </div>
+        </template>
+      </div>
     </section>
 
   </div>

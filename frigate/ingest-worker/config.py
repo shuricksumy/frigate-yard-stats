@@ -140,12 +140,29 @@ VIDEO_POST_PADDING_SECONDS = 5
 REPORT_MAX_SCHEDULES = 5
 REPORT_DEFAULT_PROMPT = (
     "You are given the activity log of one security camera for one time period: event counts per "
-    "object type, then one line per AI-described sighting (local time, object type, description). "
+    "object type, then hourly digests (one per hour and object type) and/or individual "
+    "AI-described sightings (local time, object type, description). "
     "Write a short report for the property owner. Start with one or two sentences summarizing the "
     "period overall (how busy it was and what kind of activity). Then list anything unusual or "
     "noteworthy, if any -- e.g. unfamiliar vehicles, people at odd hours, someone lingering, "
     "deliveries, animals. If nothing stands out, say so in one sentence. Be concise and factual; "
     "do not invent details that are not in the log. Do not describe your process."
+)
+
+# The instruction for one hour's digest (hourly_summaries.py) when profiles.yaml sets no
+# report_hourly_prompt for the type. Scheduled reports are written from these digests.
+REPORT_HOURLY_DEFAULT_PROMPT = (
+    "You are given every AI-described sighting of one object type on one security camera during "
+    "one hour: local time, how long the detection lasted, and the description. The previous "
+    "hour's digest may be included for context. Write a compact, factual digest of this hour in "
+    "at most 5 short lines. Merge repeated detections of what is clearly the same object (same "
+    "plate, or same color + type + make, or same clothing) into one line with its time span and "
+    "how many times it was detected -- detections lasting many minutes are usually something "
+    "parked or standing still, not new activity. Keep identifying details (color, type, make/model, "
+    "plate exactly as written, clothing) and what the object did (arrived, left, parked, walked to "
+    "the door). If something was already there in the previous hour, say it is still there rather "
+    "than describing it as new. Mention anything unusual. No introduction or conclusion; do not "
+    "describe your process."
 )
 
 # How long to keep data before retention-cleanup deletes it (matches the default that used to

@@ -171,6 +171,12 @@
 #     same schedules+prompt are combined into one ("all" for everything on defaults:). Set
 #     report_schedules: [] on a type to leave it out of reports. Hardcoded fallback: no schedules
 #     (no reports), and a built-in "summarize + list anything unusual" prompt.
+#   report_hourly_prompt -- the instruction for this type's HOURLY DIGEST (hourly_summaries.py):
+#     while reports are on, one short digest per camera x type x hour is stored, and scheduled
+#     reports are written from those instead of from every sighting (see the reports: block at
+#     the bottom). Per type so e.g. a car digest keeps plates and names the owner's car, a person
+#     digest keeps clothing. Hardcoded fallback: a built-in "merge repeats, keep identifying
+#     details, note what is still there from the previous hour" prompt.
 #   ai_image_max_dimension -- the long side (px) of the downscaled copy actually sent to the VLM
 #     and stored in Postgres (raw_events.crop_image_base64) -- a downscale of Frigate's own
 #     best-detection-score snapshot (crop.fetch_frigate_snapshot_base64; see CLAUDE.md's
@@ -329,10 +335,19 @@ object_types:
     #     send_at: "07:30"
     #     # cameras: [driveway]          # optional: only these cameras
     #     # per_camera: false            # optional: one report across all cameras
+    # report_hourly_prompt: >-            # this type's hourly digest (what the report reads)
+    #   You are given every AI-described vehicle sighting on one camera during one hour (local
+    #   time, how long the detection lasted, description), plus the previous hour's digest.
+    #   Write at most 5 short lines. Merge repeated detections of the same vehicle (same plate,
+    #   or same color + type + make) into one line with its time span and count; long detections
+    #   are parked cars, not new arrivals. Keep color, type, make/model and plate exactly as
+    #   written. The owner's car is a white 2020 Toyota Corolla, plate ABC-1234 -- call it "the
+    #   owner's car" when the plate's last digits match. If a vehicle was already there in the
+    #   previous hour, say it is still there. Do not describe your process.
     # report_prompt: >-
     #   You are given a log of vehicles seen by one security camera during one time period: event
-    #   counts per type, then one line per AI-described vehicle sighting (local time, type,
-    #   description including color, body type, make/model and plate when known).
+    #   counts per type, then hourly digests and/or individual AI-described vehicle sightings
+    #   (local time, type, description including color, body type, make/model and plate).
     #
     #   The owner's own car is a white 2020 Toyota Corolla (a sedan), license plate ABC-1234.
     #   Treat a sighting as the owner's car when its plate matches -- plates in the log may be
@@ -470,6 +485,16 @@ object_types:
 # TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID. Try a prompt without waiting via
 # POST /reports/scheduled/preview?schedule=night&camera=<camera> (Swagger UI); GET
 # /reports/scheduled shows how this file was resolved and the last reports sent.
+#
+# HOURLY DIGESTS -- turning reports on also starts collecting one short AI digest per camera x
+# object type x hour (yard_stats.hourly_summaries), built hourly_settle_minutes after each hour
+# ends. Reports are written from these, so a night is ~10 short lines per type instead of
+# hundreds of raw sightings (a parked car re-detected 30 times an hour becomes one line) --
+# faster, and well inside a small local model's context. Hours with no digest yet fall back to
+# raw lines, so a report never has a gap; at send_at a report waits up to
+# wait_for_hourly_minutes for missing digests first. A digest is rebuilt automatically when a
+# late AI analysis lands in its hour. The admin page's "Hourly digests" grid shows what is
+# stored; its AI report card can still build a report from raw events (Source: Raw events).
 # reports:
 #   enabled: false
 #   timezone: Europe/Berlin          # IANA zone for start/end/send_at; default: $TZ, else UTC
@@ -480,5 +505,14 @@ object_types:
 #   stale_minutes: 15                # keep above timeout_seconds (same reason as visit_summary)
 #   max_attempts: 3
 #   max_delay_minutes: 120
-#   max_input_lines: 300             # more sightings than this are sampled evenly
+#   max_input_lines: 300             # raw sightings beyond this are sampled evenly
+#   # Hourly digests (all optional -- defaults shown):
+#   hourly_summaries: true           # false = no digests; reports read every raw sighting
+#   hourly_settle_minutes: 15        # wait after an hour ends (lets its AI analyses finish)
+#   hourly_max_wait_minutes: 120     # ...but stop waiting for unfinished analyses after this
+#   hourly_backfill_hours: 24        # how far back to fill in when first switched on
+#   hourly_max_tokens: 400           # digest length cap
+#   hourly_max_input_lines: 150      # sightings per hour beyond this are sampled evenly
+#   hourly_batch_size: 4             # digests built per minute at most
+#   wait_for_hourly_minutes: 30      # a report waits this long after send_at for missing digests
 #   poll_interval_seconds: 60

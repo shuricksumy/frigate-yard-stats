@@ -159,6 +159,13 @@ def report_prompt(profile: dict | None, object_label: str | None) -> str:
     return _resolve(profile, object_label, "report_prompt", None) or config.REPORT_DEFAULT_PROMPT
 
 
+def report_hourly_prompt(profile: dict | None, object_label: str | None) -> str:
+    # The LLM instruction for one hour's digest of this object type (hourly_summaries.py) -- what
+    # scheduled reports are written from. Per type, so e.g. a car digest can be told to keep plates
+    # and the owner's car, a person digest clothing. Same tiers as report_prompt.
+    return _resolve(profile, object_label, "report_hourly_prompt", None) or config.REPORT_HOURLY_DEFAULT_PROMPT
+
+
 def ai_image_max_dimension(profile: dict | None, object_label: str | None) -> int:
     # The AI-facing (and DB-stored) image size -- a downscale of the same full-resolution crop
     # crop.crop_event always builds. Per-object-type resolvable since a plate-heavy vehicle prompt

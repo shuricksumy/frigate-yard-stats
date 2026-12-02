@@ -1427,9 +1427,14 @@ def run_retention_cleanup(retention_months: int) -> None:
         "DELETE FROM yard_stats.raw_events WHERE start_ts < now() - (%s || ' months')::interval",
         (retention_months,),
     )
-    # Scheduled-report history (report text summarizes the same sightings) follows the same policy.
+    # Scheduled-report history and hourly digests (both summarize the same sightings) follow the
+    # same policy.
     _execute(
         "DELETE FROM yard_stats.scheduled_reports WHERE window_end < now() - (%s || ' months')::interval",
+        (retention_months,),
+    )
+    _execute(
+        "DELETE FROM yard_stats.hourly_summaries WHERE hour_start < now() - (%s || ' months')::interval",
         (retention_months,),
     )
     logger.info(
@@ -2855,13 +2860,291 @@ def fail_scheduled_report(report_id: int, max_attempts: int) -> None:
     )
 
 
+def set_scheduled_report_input_info(report_id: int, input_info: str) -> None:
+    _execute(
+        "UPDATE yard_stats.scheduled_reports SET input_info = %s WHERE id = %s",
+        (input_info, report_id),
+    )
+
+
+def scheduled_report_exists(group_key: str, schedule_name: str, camera: str, window_start: datetime) -> bool:
+    rows = _execute(
+        """
+        SELECT 1 FROM yard_stats.scheduled_reports
+        WHERE group_key = %s AND schedule_name = %s AND camera = %s AND window_start = %s
+        """,
+        (group_key, schedule_name, camera, window_start), fetch=True,
+    )
+    return bool(rows)
+
+
 def list_scheduled_reports(limit: int = 20) -> list[dict]:
     return _execute(
         """
         SELECT id, group_key, schedule_name, camera, window_start, window_end, status,
-               attempt_count, report_text, telegram_message_id, created_at, status_changed_at
+               attempt_count, report_text, telegram_message_id, created_at, status_changed_at,
+               input_info
         FROM yard_stats.scheduled_reports
         ORDER BY created_at DESC LIMIT %s
         """,
         (limit,), fetch=True,
     )
+
+
+# ---- Hourly digests (hourly_summaries.py) ----
+
+# One (camera, object type, UTC hour) bucket of raw_events, with how many have AI text and how many
+# are still waiting on the AI stage. Hours are UTC-aligned; `date_trunc` on the UTC wall clock keeps
+# that independent of the session timezone.
+_HOUR_BUCKETS_SQL = """
+    SELECT re.camera, re.objects AS object_type,
+           date_trunc('hour', re.start_ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS hour_start,
+           count(*)::int AS event_count,
+           count(s.id)::int AS sighting_count,
+           count(*) FILTER (
+               WHERE re.ai_status IN ('new', 'processing', 'retry') AND re.objects = ANY(%(ai_types)s)
+           )::int AS pending_ai
+    FROM yard_stats.raw_events re
+    LEFT JOIN yard_stats.sightings s
+           ON s.raw_event_id = re.id AND s.description IS NOT NULL AND s.description <> ''
+    WHERE re.start_ts >= %(since)s AND re.start_ts < %(until)s AND re.objects IS NOT NULL
+          {camera_clause} {type_clause}
+    GROUP BY 1, 2, 3
+"""
+
+
+def _hour_bucket_params(since, until, ai_types, camera, object_types, exclude_object_types):
+    params = {"since": since, "until": until, "ai_types": list(ai_types or [])}
+    camera_clause = ""
+    if camera:
+        camera_clause = "AND re.camera = %(camera)s"
+        params["camera"] = camera
+    type_clause = ""
+    if object_types is not None:
+        type_clause = "AND re.objects = ANY(%(types)s)"
+        params["types"] = list(object_types)
+    elif exclude_object_types:
+        type_clause = "AND NOT (re.objects = ANY(%(types)s))"
+        params["types"] = list(exclude_object_types)
+    return camera_clause, type_clause, params
+
+
+def get_hourly_candidates(
+    since: datetime, closed_before: datetime, ai_types: list[str] | None,
+    object_types: list[str] | None, exclude_object_types: list[str] | None,
+    max_wait_minutes: float, stale_minutes: float, retry_wait_minutes: float, limit: int,
+) -> list[dict]:
+    """Closed hours (start_ts < closed_before) since `since` that need a digest: none yet, a
+    retry whose wait has passed, a processing row abandoned for stale_minutes, or a finished one
+    that now has more sightings than it was built from (a late AI analysis). An hour whose events
+    are still waiting on the AI stage is held back until it is max_wait_minutes past its end, so a
+    digest isn't written from half the descriptions. Newest hours first -- they're the ones an
+    upcoming report needs."""
+    camera_clause, type_clause, params = _hour_bucket_params(
+        since, closed_before, ai_types, None, object_types, exclude_object_types)
+    params.update(max_wait=max_wait_minutes, stale=stale_minutes, retry_wait=retry_wait_minutes, limit=limit)
+    return _execute(
+        f"""
+        WITH buckets AS ({_HOUR_BUCKETS_SQL.format(camera_clause=camera_clause, type_clause=type_clause)})
+        SELECT b.*, hs.id AS summary_id, hs.status AS summary_status
+        FROM buckets b
+        LEFT JOIN yard_stats.hourly_summaries hs
+               ON hs.camera = b.camera AND hs.object_type = b.object_type AND hs.hour_start = b.hour_start
+        WHERE (b.pending_ai = 0
+               OR b.hour_start + interval '1 hour' < now() - (%(max_wait)s * interval '1 minute'))
+          AND (hs.id IS NULL
+               OR (hs.status = 'retry' AND hs.status_changed_at < now() - (%(retry_wait)s * interval '1 minute'))
+               OR (hs.status = 'processing' AND hs.status_changed_at < now() - (%(stale)s * interval '1 minute'))
+               OR (hs.status IN ('done', 'skipped') AND b.sighting_count > hs.sighting_count))
+        ORDER BY b.hour_start DESC, b.camera, b.object_type
+        LIMIT %(limit)s
+        """,
+        params, fetch=True,
+    )
+
+
+def claim_hourly_summary(camera: str, object_type: str, hour_start: datetime,
+                         sighting_count: int, stale_minutes: float) -> dict | None:
+    """Atomically claims one hour's digest -- same exactly-once INSERT ... ON CONFLICT shape as
+    claim_scheduled_report, plus re-claiming a finished digest that has since gained sightings."""
+    rows = _execute(
+        """
+        INSERT INTO yard_stats.hourly_summaries (camera, object_type, hour_start)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (camera, object_type, hour_start) DO UPDATE
+            SET status = 'processing', status_changed_at = now()
+            WHERE yard_stats.hourly_summaries.status = 'retry'
+               OR (yard_stats.hourly_summaries.status = 'processing'
+                   AND yard_stats.hourly_summaries.status_changed_at < now() - (%s * interval '1 minute'))
+               OR (yard_stats.hourly_summaries.status IN ('done', 'skipped')
+                   AND yard_stats.hourly_summaries.sighting_count < %s)
+        RETURNING *
+        """,
+        (camera, object_type, hour_start, stale_minutes, sighting_count),
+        fetch=True,
+    )
+    return rows[0] if rows else None
+
+
+def get_hour_activity(camera: str, object_type: str, hour_start: datetime) -> dict:
+    """The raw material for one hour's digest: the event count and every AI-described sighting,
+    with each event's duration (a parked car's re-detection lasts far longer than a drive-by)."""
+    count = _execute(
+        """
+        SELECT count(*)::int AS n FROM yard_stats.raw_events
+        WHERE camera = %s AND objects = %s
+          AND start_ts >= %s AND start_ts < %s + interval '1 hour'
+        """,
+        (camera, object_type, hour_start, hour_start), fetch=True,
+    )[0]["n"]
+    sightings = _execute(
+        """
+        SELECT re.start_ts, re.end_ts, re.visit_id, s.description
+        FROM yard_stats.sightings s
+        JOIN yard_stats.raw_events re ON re.id = s.raw_event_id
+        WHERE re.camera = %s AND re.objects = %s
+          AND re.start_ts >= %s AND re.start_ts < %s + interval '1 hour'
+          AND s.description IS NOT NULL AND s.description <> ''
+        ORDER BY re.start_ts, re.id
+        """,
+        (camera, object_type, hour_start, hour_start), fetch=True,
+    )
+    return {"event_count": count, "sightings": sightings}
+
+
+def get_hourly_summary_text(camera: str, object_type: str, hour_start: datetime) -> str | None:
+    rows = _execute(
+        """
+        SELECT summary FROM yard_stats.hourly_summaries
+        WHERE camera = %s AND object_type = %s AND hour_start = %s AND status = 'done'
+        """,
+        (camera, object_type, hour_start), fetch=True,
+    )
+    return rows[0]["summary"] if rows else None
+
+
+def complete_hourly_summary(summary_id: int, status: str, summary: str | None,
+                            event_count: int, sighting_count: int) -> None:
+    if status not in ("done", "skipped"):
+        raise ValueError(f"Invalid terminal status: {status}")
+    _execute(
+        """
+        UPDATE yard_stats.hourly_summaries
+        SET status = %s, status_changed_at = now(), summary = %s,
+            event_count = %s, sighting_count = %s, attempt_count = 0
+        WHERE id = %s
+        """,
+        (status, summary, event_count, sighting_count, summary_id),
+    )
+
+
+def fail_hourly_summary(summary_id: int, max_attempts: int) -> None:
+    _execute(
+        """
+        UPDATE yard_stats.hourly_summaries
+        SET attempt_count = attempt_count + 1,
+            status = CASE WHEN attempt_count + 1 >= %s THEN 'failed' ELSE 'retry' END,
+            status_changed_at = now()
+        WHERE id = %s
+        """,
+        (max_attempts, summary_id),
+    )
+
+
+def get_hourly_summaries_for_window(
+    start: datetime, end: datetime, camera: str | None,
+    object_types: list[str] | None, exclude_object_types: list[str] | None,
+) -> list[dict]:
+    """Finished digests (done, or skipped = the hour had events but no AI text) for every hour
+    lying entirely inside [start, end) -- what a report is built from."""
+    params: list = [start, end]
+    camera_clause = ""
+    if camera:
+        camera_clause = "AND camera = %s"
+        params.append(camera)
+    type_clause, type_params = _report_type_clause(object_types, exclude_object_types, "object_type")
+    params.extend(type_params)
+    return _execute(
+        f"""
+        SELECT id, camera, object_type, hour_start, status, event_count, sighting_count, summary
+        FROM yard_stats.hourly_summaries
+        WHERE status IN ('done', 'skipped')
+          AND hour_start >= %s AND hour_start + interval '1 hour' <= %s
+          {camera_clause} {type_clause}
+        ORDER BY hour_start, camera, object_type
+        """,
+        params, fetch=True,
+    )
+
+
+def get_hourly_coverage(since: datetime, until: datetime, camera: str | None,
+                        ai_types: list[str] | None) -> list[dict]:
+    """Every (camera, type, hour) since `since` that has events or a stored digest, with the
+    digest's state -- backs the admin page's coverage grid."""
+    camera_clause, type_clause, params = _hour_bucket_params(since, until, ai_types, camera, None, None)
+    hs_camera_clause = "AND hs.camera = %(camera)s" if camera else ""
+    return _execute(
+        f"""
+        WITH buckets AS ({_HOUR_BUCKETS_SQL.format(camera_clause=camera_clause, type_clause=type_clause)}),
+        stored AS (
+            SELECT * FROM yard_stats.hourly_summaries hs
+            WHERE hs.hour_start >= %(since)s AND hs.hour_start < %(until)s {hs_camera_clause}
+        )
+        SELECT coalesce(b.camera, st.camera) AS camera,
+               coalesce(b.object_type, st.object_type) AS object_type,
+               coalesce(b.hour_start, st.hour_start) AS hour_start,
+               coalesce(b.event_count, st.event_count) AS event_count,
+               coalesce(b.sighting_count, 0) AS sighting_count,
+               coalesce(b.pending_ai, 0) AS pending_ai,
+               st.id AS summary_id, st.status AS summary_status,
+               st.sighting_count AS summarized_count, st.attempt_count,
+               st.status_changed_at
+        FROM buckets b
+        FULL JOIN stored st
+               ON st.camera = b.camera AND st.object_type = b.object_type AND st.hour_start = b.hour_start
+        ORDER BY 1, 2, 3
+        """,
+        params, fetch=True,
+    )
+
+
+def get_hourly_summary(summary_id: int) -> dict | None:
+    rows = _execute(
+        "SELECT * FROM yard_stats.hourly_summaries WHERE id = %s", (summary_id,), fetch=True,
+    )
+    return rows[0] if rows else None
+
+
+def regenerate_hourly_summary(summary_id: int) -> bool:
+    """Queues a stored digest to be rebuilt on the next tick (admin "Regenerate")."""
+    rows = _execute(
+        """
+        UPDATE yard_stats.hourly_summaries
+        SET status = 'retry', attempt_count = 0, status_changed_at = now() - interval '1 day'
+        WHERE id = %s RETURNING id
+        """,
+        (summary_id,), fetch=True,
+    )
+    return bool(rows)
+
+
+def count_missing_hourly(start: datetime, end: datetime, camera: str | None,
+                         object_types: list[str] | None, exclude_object_types: list[str] | None) -> int:
+    """Hours lying entirely inside [start, end) that have AI-described sightings but no finished
+    digest yet -- a scheduled report briefly waits for these before falling back to raw lines."""
+    camera_clause, type_clause, params = _hour_bucket_params(
+        start, end, [], camera, object_types, exclude_object_types)
+    rows = _execute(
+        f"""
+        WITH buckets AS ({_HOUR_BUCKETS_SQL.format(camera_clause=camera_clause, type_clause=type_clause)})
+        SELECT count(*)::int AS n
+        FROM buckets b
+        LEFT JOIN yard_stats.hourly_summaries hs
+               ON hs.camera = b.camera AND hs.object_type = b.object_type AND hs.hour_start = b.hour_start
+              AND hs.status IN ('done', 'skipped')
+        WHERE b.sighting_count > 0 AND hs.id IS NULL
+          AND b.hour_start + interval '1 hour' <= %(until)s
+        """,
+        params, fetch=True,
+    )
+    return rows[0]["n"]

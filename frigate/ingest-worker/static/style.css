@@ -707,3 +707,32 @@ input:disabled, select:disabled {
   background: rgba(127, 127, 127, 0.08);
   border-radius: 4px;
 }
+
+/* Admin dashboard: hourly digest coverage grid (one cell per camera x type x hour). */
+.hourly-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 8px 0; font-size: 12px; color: var(--muted); }
+.hourly-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.hourly-grid-wrap { overflow-x: auto; padding-bottom: 6px; }
+.hourly-grid { border-collapse: collapse; font-size: 11px; }
+.hourly-grid th { font-weight: normal; color: var(--muted); padding: 0 1px 4px; text-align: left; white-space: nowrap; min-width: 14px; height: 14px; }
+.hourly-grid td { padding: 1px; }
+.hourly-grid .day-start { border-left: 1px solid var(--border); }
+.hourly-row-head { position: sticky; left: 0; background: var(--card); padding-right: 10px !important; text-align: right !important; color: var(--text) !important; z-index: 1; }
+.hcell { display: inline-block; width: 12px; height: 18px; padding: 0; border: 0; border-radius: 2px; cursor: pointer; vertical-align: middle; }
+.hcell:disabled { cursor: default; }
+.hcell.selected { outline: 2px solid var(--text); outline-offset: 1px; }
+.hs-empty { background: rgba(127, 127, 127, 0.10); }
+.hs-done { background: #2e9d5b; }
+.hs-no_text { background: #59606b; }
+.hs-stale { background: #7cc79a; }
+.hs-pending { background: #c9a227; }
+.hs-collecting { background: transparent; box-shadow: inset 0 0 0 1px #c9a227; }
+.hs-processing { background: #4f8cff; }
+.hs-retry { background: #e07b39; }
+.hs-failed { background: #d64545; }
+.hs-off { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+.flag.hs-done, .flag.hs-no_text, .flag.hs-stale, .flag.hs-pending, .flag.hs-processing,
+.flag.hs-retry, .flag.hs-failed { color: #fff; }
+.flag.hs-collecting, .flag.hs-off { color: var(--muted); }
+.hourly-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.hourly-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
+.hourly-summary-text { white-space: pre-wrap; line-height: 1.45; margin: 6px 0 10px; }

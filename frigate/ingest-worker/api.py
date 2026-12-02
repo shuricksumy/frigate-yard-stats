@@ -13,6 +13,7 @@ import config
 import crop
 import crop_worker
 import db
+import hourly_summaries
 import llm
 import mqtt_ingest
 import profile_config
@@ -492,6 +493,36 @@ def get_scheduled_reports(limit: int = Query(20, ge=1, le=200)):
     return {**scheduled_reports.describe(_profile), "recent": db.list_scheduled_reports(limit)}
 
 
+@app.get("/reports/hourly", tags=["reports"], dependencies=[Depends(require_api_key)])
+def get_hourly_summaries(
+    hours: int = Query(48, ge=1, le=24 * 14, description="How many hours back to show, ending with the current hour"),
+    camera: str | None = Query(None, description="Only this camera"),
+):
+    """What the database holds in hourly digests (hourly_summaries.py) -- backs the admin page's
+    coverage grid: one cell per camera x object type x hour that had events or has a digest, each
+    with a state (done / no_text / stale / pending / collecting / processing / retry / failed /
+    off), plus totals and the active settings. Digest text isn't included; see
+    GET /reports/hourly/{id}."""
+    return hourly_summaries.coverage(_profile, hours, camera)
+
+
+@app.get("/reports/hourly/{summary_id}", tags=["reports"], dependencies=[Depends(require_api_key)])
+def get_hourly_summary(summary_id: int):
+    row = db.get_hourly_summary(summary_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Hourly digest not found")
+    return row
+
+
+@app.post("/reports/hourly/{summary_id}/regenerate", tags=["reports"], dependencies=[Depends(require_api_key)])
+def regenerate_hourly_summary(summary_id: int):
+    """Queues one hour's digest to be rebuilt by the next tick (about a minute) -- e.g. after
+    changing report_hourly_prompt."""
+    if not db.regenerate_hourly_summary(summary_id):
+        raise HTTPException(status_code=404, detail="Hourly digest not found")
+    return {"id": summary_id, "status": "retry"}
+
+
 @app.post("/reports/scheduled/preview", tags=["reports"], dependencies=[Depends(require_api_key)])
 def preview_scheduled_report(
     camera: str = Query(scheduled_reports.ALL_CAMERAS, description="Camera name, or '*' (default) for one report across every camera"),
@@ -499,13 +530,14 @@ def preview_scheduled_report(
     hours: float = Query(24, gt=0, le=24 * 31, description="When no schedule is given: report the last N hours, ending now"),
     group: str = Query(scheduled_reports.ALL_GROUP_KEY, description="Report group key from GET /reports/scheduled ('all', or e.g. 'person' / 'car+truck') -- picks the object types and prompt"),
     send: bool = Query(False, description="Also send the result to Telegram. Never recorded, so it doesn't stop the real scheduled send."),
+    source: str = Query("hourly", pattern="^(hourly|raw)$", description="'hourly' (default): built from the stored hourly digests, with raw sightings only for hours that have none. 'raw': every sighting goes to the model -- slow on a busy window, for when the digests are missing or suspect."),
 ):
     """Generates a report on demand -- a schedule's most recent window, or the last N hours --
     for trying out a prompt or getting a report right now. Backs the admin page's "Generate
     report" button. Works even when reports aren't enabled/scheduled (uses the defaults: prompt).
     Always produces text (even for an empty window)."""
     try:
-        result = scheduled_reports.preview(_profile, group, camera, schedule_name=schedule, hours=hours)
+        result = scheduled_reports.preview(_profile, group, camera, schedule_name=schedule, hours=hours, source=source)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0]))
     except Exception as exc:

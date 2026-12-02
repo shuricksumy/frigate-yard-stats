@@ -289,3 +289,27 @@ CREATE TABLE IF NOT EXISTS yard_stats.scheduled_reports (
   UNIQUE (group_key, schedule_name, camera, window_start)
 );
 CREATE INDEX IF NOT EXISTS idx_scheduled_reports_created ON yard_stats.scheduled_reports (created_at DESC);
+-- What a scheduled report was built from, e.g. "18 hourly summaries + 6 individual sightings".
+ALTER TABLE yard_stats.scheduled_reports ADD COLUMN IF NOT EXISTS input_info TEXT;
+
+-- Hourly digests (hourly_summaries.py): one short LLM-written summary per camera x object type x
+-- hour, built a little after each hour closes while reports are enabled. Scheduled reports are
+-- written from these instead of from every raw sighting -- a parked car re-detected 30 times an
+-- hour becomes one line. hour_start is a UTC hour boundary. sighting_count is how many sightings
+-- the digest was built from: when more arrive later (a late AI analysis) the digest is redone.
+CREATE TABLE IF NOT EXISTS yard_stats.hourly_summaries (
+  id SERIAL PRIMARY KEY,
+  camera TEXT NOT NULL,
+  object_type TEXT NOT NULL,
+  hour_start TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'processing'
+    CHECK (status IN ('processing', 'retry', 'failed', 'done', 'skipped')),
+  status_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  event_count INTEGER NOT NULL DEFAULT 0,
+  sighting_count INTEGER NOT NULL DEFAULT 0,
+  summary TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (camera, object_type, hour_start)
+);
+CREATE INDEX IF NOT EXISTS idx_hourly_summaries_hour ON yard_stats.hourly_summaries (hour_start DESC);

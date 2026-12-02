@@ -192,32 +192,58 @@ def _types_label(group: dict) -> str:
     return "all object types"
 
 
+def _hour_key(camera: str, object_type: str, ts: datetime) -> tuple:
+    return camera, object_type, ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def uncovered_sightings(sightings: list[dict], digests: list[dict]) -> list[dict]:
+    """The sightings no finished hourly digest already covers -- a report falls back to these raw
+    lines for any hour (or partial edge hour of the window) that has no digest yet."""
+    covered = {_hour_key(d["camera"], d["object_type"], d["hour_start"]) for d in digests}
+    return [s for s in sightings if _hour_key(s["camera"], s["object_label"], s["start_ts"]) not in covered]
+
+
 def build_report_input(group: dict, camera: str, start_local: datetime, end_local: datetime,
-                       activity: dict, max_lines: int) -> str:
-    """The plain-text log the LLM writes the report from. Sightings are sampled evenly across the
-    window (not truncated at the end) when there are more than max_lines, so a busy evening
-    doesn't hide the whole night behind it."""
+                       activity: dict, max_lines: int, digests: list[dict] | None = None) -> str:
+    """The plain-text log the LLM writes the report from: event counts, then the hourly digests
+    covering the window (hourly_summaries.py), then the individual sightings no digest covers
+    (all of them when there are no digests). Raw sightings are sampled evenly across the window
+    (not truncated at the end) when there are more than max_lines, so a busy evening doesn't hide
+    the whole night behind it."""
     counts = ", ".join(f"{c['object_type']} {c['count']}" for c in activity["counts"]) or "none"
+    tz = start_local.tzinfo
     lines = [
         f"Camera: {'all cameras' if camera == ALL_CAMERAS else camera}",
-        f"Period: {start_local:%Y-%m-%d %H:%M} to {end_local:%Y-%m-%d %H:%M} ({start_local.tzinfo})",
+        f"Period: {start_local:%Y-%m-%d %H:%M} to {end_local:%Y-%m-%d %H:%M} ({tz})",
         f"Object types covered: {_types_label(group)}",
         f"Detected events per type: {counts}",
     ]
+    digests = [d for d in (digests or []) if d.get("summary")]
+    if digests:
+        lines.append("Hourly digests (chronological; each summarizes one hour of one object type):")
+        for d in digests:
+            h0 = d["hour_start"].astimezone(tz)
+            cam = f" [{d['camera']}]" if camera == ALL_CAMERAS else ""
+            lines.append(
+                f"{h0:%m-%d %H:%M}-{h0 + timedelta(hours=1):%H:%M}{cam} {d['object_type']} "
+                f"({d['event_count']} events): {' '.join(d['summary'].split())}"
+            )
     sightings = activity["sightings"]
+    if not sightings:
+        if not digests:
+            lines.append("(no AI-described sightings in this period)")
+        return "\n".join(lines)
+    label = "Individual sightings not covered by an hourly digest" if digests else "Sightings"
     if len(sightings) > max_lines > 0:
         step = len(sightings) / max_lines
         sightings = [sightings[int(i * step)] for i in range(max_lines)]
-        lines.append(f"Sightings ({max_lines} of {len(activity['sightings'])}, evenly sampled, chronological):")
+        lines.append(f"{label} ({max_lines} of {len(activity['sightings'])}, evenly sampled, chronological):")
     else:
-        lines.append("Sightings (chronological):")
-    tz = start_local.tzinfo
+        lines.append(f"{label} (chronological):")
     for s in sightings:
         when = s["start_ts"].astimezone(tz).strftime("%m-%d %H:%M")
         cam = f" [{s['camera']}]" if camera == ALL_CAMERAS else ""
         lines.append(f"{when}{cam} {s['object_label']}: {' '.join(s['description'].split())}")
-    if not sightings:
-        lines.append("(no AI-described sightings in this period)")
     return "\n".join(lines)
 
 
@@ -241,29 +267,49 @@ def _cameras_for(schedule: dict) -> list[str]:
     return schedule["cameras"] or db.get_distinct_cameras()
 
 
+def _hourly_on(rcfg: dict) -> bool:
+    # Lazy import: hourly_summaries imports this module (report groups, timezone).
+    import hourly_summaries
+    return hourly_summaries.hourly_enabled(rcfg)
+
+
 def generate_report_text(group: dict, schedule: dict, camera: str, start_local: datetime,
-                         end_local: datetime, rcfg: dict) -> str | None:
-    """Builds and returns the full Telegram message, or None when the window had no activity at
-    all and the schedule doesn't ask for empty reports. Raises on an LLM failure."""
+                         end_local: datetime, rcfg: dict, source: str = "hourly") -> tuple[str | None, str]:
+    """Builds the full Telegram message and a short note of what it was built from, e.g.
+    "18 hourly digests + 6 individual sightings". The message is None when the window had no
+    activity at all and the schedule doesn't ask for empty reports. Raises on an LLM failure.
+
+    source="hourly" (default) reads the stored hourly digests for every hour they cover and raw
+    sightings only for the rest; source="raw" ignores the digests -- every sighting goes to the
+    model, as before hourly digests existed (slow on a busy window; the admin page's exception)."""
+    start_utc, end_utc = start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
+    cam = None if camera == ALL_CAMERAS else camera
     activity = db.get_report_activity(
-        start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc),
-        camera=None if camera == ALL_CAMERAS else camera,
+        start_utc, end_utc, camera=cam,
         object_types=group["object_types"], exclude_object_types=group["exclude_object_types"],
     )
     if not activity["counts"] and not activity["sightings"]:
         if not schedule["send_when_empty"]:
-            return None
-        return format_message(group, schedule, camera, start_local, end_local, "No activity detected.")
+            return None, "no activity"
+        return format_message(group, schedule, camera, start_local, end_local, "No activity detected."), "no activity"
+    digests: list[dict] = []
+    if source != "raw" and _hourly_on(rcfg):
+        digests = db.get_hourly_summaries_for_window(
+            start_utc, end_utc, cam, group["object_types"], group["exclude_object_types"])
+    raw = uncovered_sightings(activity["sightings"], digests) if digests else activity["sightings"]
+    with_text = sum(1 for d in digests if d.get("summary"))
+    info = (f"{with_text} hourly digest{'s' if with_text != 1 else ''} + {len(raw)} individual sighting"
+            f"{'s' if len(raw) != 1 else ''}") if source != "raw" else f"raw: {len(raw)} sightings"
     log_text = build_report_input(
-        group, camera, start_local, end_local, activity,
-        int(rcfg.get("max_input_lines", _DEFAULT_MAX_INPUT_LINES)),
+        group, camera, start_local, end_local, {**activity, "sightings": raw},
+        int(rcfg.get("max_input_lines", _DEFAULT_MAX_INPUT_LINES)), digests=digests,
     )
     response = llm.chat_request(
         rcfg, f"{group['prompt']}\n\n{log_text}", [],
         rcfg.get("timeout_seconds", config.AI_STAGE_DEFAULT_TIMEOUT_SECONDS),
     )
     body = llm.extract_response_text(response, rcfg)
-    return format_message(group, schedule, camera, start_local, end_local, body)
+    return format_message(group, schedule, camera, start_local, end_local, body), info
 
 
 def process_report(row: dict, group: dict, schedule: dict, start_local: datetime,
@@ -273,7 +319,8 @@ def process_report(row: dict, group: dict, schedule: dict, start_local: datetime
     try:
         text = row.get("report_text")
         if not text:
-            text = generate_report_text(group, schedule, row["camera"], start_local, end_local, rcfg)
+            text, info = generate_report_text(group, schedule, row["camera"], start_local, end_local, rcfg)
+            db.set_scheduled_report_input_info(report_id, info)
             if text is None:
                 db.complete_scheduled_report(report_id, "skipped")
                 logger.info("Scheduled report %s/%s/%s skipped (no activity)",
@@ -305,12 +352,38 @@ def run_once(profile: dict | None, now: datetime | None = None) -> None:
             if now_local - send_dt > max_delay:
                 continue
             for camera in _cameras_for(schedule):
+                if _waiting_for_digests(group, schedule, camera, send_dt, start_dt, end_dt, now_local, rcfg):
+                    continue
                 row = db.claim_scheduled_report(
                     group["key"], schedule["name"], camera,
                     start_dt.astimezone(timezone.utc), end_dt.astimezone(timezone.utc), stale_minutes,
                 )
                 if row is not None:
                     process_report(row, group, schedule, start_dt, end_dt, rcfg)
+
+
+_DEFAULT_WAIT_FOR_HOURLY_MINUTES = 30
+
+
+def _waiting_for_digests(group: dict, schedule: dict, camera: str, send_dt: datetime,
+                         start_dt: datetime, end_dt: datetime, now_local: datetime, rcfg: dict) -> bool:
+    """True while a report that hasn't been claimed yet should hold off because some hour of its
+    window has sightings but no hourly digest yet -- for at most wait_for_hourly_minutes after
+    send_at. After that it is built anyway, with raw lines for the missing hours."""
+    if not _hourly_on(rcfg):
+        return False
+    wait = timedelta(minutes=float(rcfg.get("wait_for_hourly_minutes", _DEFAULT_WAIT_FOR_HOURLY_MINUTES)))
+    if now_local - send_dt >= wait:
+        return False
+    start_utc = start_dt.astimezone(timezone.utc)
+    if db.scheduled_report_exists(group["key"], schedule["name"], camera, start_utc):
+        return False
+    missing = db.count_missing_hourly(
+        start_utc, end_dt.astimezone(timezone.utc), None if camera == ALL_CAMERAS else camera,
+        group["object_types"], group["exclude_object_types"])
+    if missing:
+        logger.info("Report %s/%s/%s waiting for %d hourly digest(s)", group["key"], schedule["name"], camera, missing)
+    return missing > 0
 
 
 def _find_group(profile: dict | None, group_key: str) -> dict:
@@ -326,7 +399,7 @@ def _find_group(profile: dict | None, group_key: str) -> dict:
 
 
 def preview(profile: dict | None, group_key: str, camera: str, schedule_name: str | None = None,
-            hours: float | None = None, now: datetime | None = None) -> dict:
+            hours: float | None = None, now: datetime | None = None, source: str = "hourly") -> dict:
     """Generates (but never records) a report on demand -- backs POST /reports/scheduled/preview
     and the admin page's "Generate report" button. Window: the most recent window of
     `schedule_name`, or else the last `hours` hours (default 24) ending now. Never recorded in
@@ -346,9 +419,10 @@ def preview(profile: dict | None, group_key: str, camera: str, schedule_name: st
         schedule = {"name": "custom", "title": f"Report (last {span:g}h)", "send_when_empty": True}
         end_dt = now_local
         start_dt = now_local - timedelta(hours=span)
-    text = generate_report_text(group, {**schedule, "send_when_empty": True}, camera, start_dt, end_dt, rcfg)
-    return {"group": group_key, "schedule": schedule_name, "camera": camera,
-            "window_start": start_dt, "window_end": end_dt, "text": text}
+    text, info = generate_report_text(group, {**schedule, "send_when_empty": True}, camera,
+                                      start_dt, end_dt, rcfg, source=source)
+    return {"group": group_key, "schedule": schedule_name, "camera": camera, "source": source,
+            "window_start": start_dt, "window_end": end_dt, "text": text, "input_info": info}
 
 
 def describe(profile: dict | None, now: datetime | None = None) -> dict:
@@ -376,7 +450,15 @@ def describe(profile: dict | None, now: datetime | None = None) -> dict:
             "exclude_object_types": group["exclude_object_types"],
             "prompt": group["prompt"], "schedules": schedules,
         })
-    return {"enabled": bool(rcfg.get("enabled")), "timezone": str(tz), "groups": groups}
+    import hourly_summaries
+    return {
+        "enabled": bool(rcfg.get("enabled")), "timezone": str(tz), "groups": groups,
+        "hourly": {
+            "enabled": hourly_summaries.hourly_enabled(rcfg),
+            **{k: hourly_summaries.setting(rcfg, k) for k in hourly_summaries.DEFAULTS},
+            "wait_for_hourly_minutes": rcfg.get("wait_for_hourly_minutes", _DEFAULT_WAIT_FOR_HOURLY_MINUTES),
+        },
+    }
 
 
 def run_forever(profile: dict | None) -> None:

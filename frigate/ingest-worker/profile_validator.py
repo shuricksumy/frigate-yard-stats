@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 PER_TYPE_KEYS = {
     "telegram_events_mode", "telegram_alerts_mode", "ai_events_stage_enabled",
     "min_event_duration_seconds", "video_pre_padding_seconds", "video_post_padding_seconds",
-    "report_schedules", "report_prompt", "ai_image_max_dimension", "store_event_images",
+    "report_schedules", "report_prompt", "report_hourly_prompt", "ai_image_max_dimension", "store_event_images",
     "store_video_events", "store_video_alerts",
 }
 # Only meaningful on an object_types.<label> entry (the AI stage's own model/prompt routing).
@@ -50,7 +50,9 @@ VISIT_SUMMARY_KEYS = LLM_KEYS | {
 }
 REPORTS_KEYS = LLM_KEYS | {
     "enabled", "timezone", "max_attempts", "max_delay_minutes", "max_input_lines",
-    "poll_interval_seconds", "stale_minutes",
+    "poll_interval_seconds", "stale_minutes", "wait_for_hourly_minutes",
+    "hourly_summaries", "hourly_settle_minutes", "hourly_backfill_hours", "hourly_max_wait_minutes",
+    "hourly_max_tokens", "hourly_max_input_lines", "hourly_batch_size",
 }
 SCHEDULE_KEYS = {"name", "start", "end", "send_at", "title", "per_camera", "cameras", "send_when_empty"}
 TOP_LEVEL_KEYS = {"defaults", "object_types", "visit_summary", "reports"}
@@ -59,9 +61,9 @@ TELEGRAM_MODES = {"none", "image", "video", "all"}
 PROVIDERS = {"llama_proxy", "openai", "anthropic"}
 BOOL_KEYS = {
     "ai_events_stage_enabled", "store_event_images", "store_video_events", "store_video_alerts",
-    "enabled", "per_camera", "send_when_empty", "enable_thinking",
+    "enabled", "per_camera", "send_when_empty", "enable_thinking", "hourly_summaries",
 }
-STRING_KEYS = {"event_prompt", "alert_prompt", "report_prompt", "prompt", "chat_path", "model", "timezone", "title"}
+STRING_KEYS = {"event_prompt", "alert_prompt", "report_prompt", "report_hourly_prompt", "prompt", "chat_path", "model", "timezone", "title"}
 # Numbers that may also be null (= no limit).
 NULLABLE_NUMBER_KEYS = {"max_age_hours", "video_max_age_hours", "ai_stage_max_age_hours"}
 NUMBER_KEYS = (
@@ -69,6 +71,8 @@ NUMBER_KEYS = (
         "min_event_duration_seconds", "video_pre_padding_seconds", "video_post_padding_seconds",
         "ai_image_max_dimension", "timeout_seconds", "max_tokens", "parallel_limit", "stale_minutes",
         "max_attempts", "poll_interval_seconds", "max_delay_minutes", "max_input_lines",
+        "wait_for_hourly_minutes", "hourly_settle_minutes", "hourly_backfill_hours",
+        "hourly_max_wait_minutes", "hourly_max_tokens", "hourly_max_input_lines", "hourly_batch_size",
     }
     | DEFAULTS_ONLY_KEYS
 ) - NULLABLE_NUMBER_KEYS

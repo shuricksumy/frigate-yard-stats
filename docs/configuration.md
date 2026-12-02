@@ -629,6 +629,56 @@ now (add `&send=true` to also post it to Telegram — never recorded, so the rea
 happens). `GET /reports/scheduled` shows how your `profiles.yaml` was resolved (groups, each
 schedule's last window and next send) and the most recent reports.
 
+### Hourly digests (what scheduled reports are written from)
+
+Turning reports on (`reports: enabled: true`) also starts collecting **hourly digests**. A digest
+is one short AI summary per camera, object type and hour, stored in
+`yard_stats.hourly_summaries` about 15 minutes after the hour ends (`hourly_settle_minutes`).
+Scheduled reports are then written from the digests instead of from every individual sighting:
+
+- **Repeats are merged once per hour.** On a camera that overlooks parked cars, the same car can
+  be re-detected and described dozens of times an hour, with its plate read differently each time.
+  The hourly digest turns that into one line ("silver hatchback parked all hour, 30 detections").
+- **Small inputs keep a local model fast and inside its context window.** A 10-hour night becomes
+  about 10 short lines per object type instead of hundreds of sightings.
+- **No gaps.** An hour without a digest yet (e.g. right after switching on) falls back to its raw
+  sightings, and a report waits up to `wait_for_hourly_minutes` (30) after `send_at` for missing
+  digests before sending. Each report records what it was built from ("18 hourly digests + 4
+  individual sightings").
+- **Self-healing.** If an AI analysis finishes after its hour was digested, the digest is rebuilt.
+  While events of an hour are still being analysed, the digest waits for them (up to
+  `hourly_max_wait_minutes`).
+- **Context across hours.** Each digest sees the previous hour's digest, so something still
+  parked is reported as "still there", not as a new arrival.
+
+When first switched on, the last `hourly_backfill_hours` (24) are filled in, newest first. Each
+digest is one text-only model call, so a busy backfill competes with image analysis for the model
+for a while. Only types covered by a report are digested (`report_schedules: []` opts a type out).
+
+The instruction is per object type: `report_hourly_prompt` (under `defaults:` or
+`object_types.<label>:`). For example, a car digest can be told to keep plates and recognise the
+owner's car. The model endpoint is the `reports:` block's, with its own `hourly_max_tokens` (400).
+See `profiles.yaml.example` for every setting; `hourly_summaries: false` turns digests off and
+reports read raw sightings as before.
+
+**Admin page.** The **Hourly digests** card shows a grid of camera·type × hour cells with these
+states:
+- Ready: the digest is stored.
+- No AI text: the hour had events, but none with an AI description.
+- Queued: waiting to be digested.
+- Hour in progress: the hour hasn't ended yet, or is still inside the settle delay.
+- Updating: more sightings arrived, so the digest is being rebuilt.
+- Failed: the digest couldn't be built.
+- Not reported: the type isn't covered by any report, so it's never digested.
+
+Click a cell to read that hour's digest or **Regenerate** it (e.g. after changing the prompt). The
+**AI report** card builds on-demand reports from the digests by default. **Source: Raw events** is
+the exception: it sends every sighting to the model, which is slow on a busy window.
+
+API: `GET /reports/hourly?hours=48&camera=` (coverage), `GET /reports/hourly/{id}` (one digest),
+`POST /reports/hourly/{id}/regenerate`, and `source=hourly|raw` on
+`POST /reports/scheduled/preview`.
+
 ## Hosted VLM providers (OpenAI / Claude)
 
 The internal AI stage defaults to calling a **locally-hosted** model through `LLAMA_PROXY_BASE_URL`
