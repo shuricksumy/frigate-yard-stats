@@ -303,6 +303,12 @@ currently being processed:
   independent 1-3 second lifecycle for what's really the same physical, unmoving object. Default
   `0` (no filtering); set per type/camera only for whichever one is actually flickering, since a
   genuinely short real event (a fast drive-by) is possible too.
+- `video_pre_padding_seconds` / `video_post_padding_seconds` — seconds of footage included before
+  the event's (or visit's) start and after its end when the clip is requested from Frigate.
+  Applies to both event and visit clips, and to both what's stored on disk and what's sent to
+  Telegram (a visit resolves against its representative event's type). Default `5` / `5`;
+  negative values clamp to `0`. Approximate, since Frigate's continuous-recording endpoint may pad
+  a little extra on its own.
 - `ai_image_max_dimension`
 - `store_video_events` / `store_video_alerts` / `store_event_images`
 - `provider` / `model` / `chat_path` (VLM routing — see "Hosted VLM providers" below)

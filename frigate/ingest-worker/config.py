@@ -124,6 +124,15 @@ POLL_INTERVAL_SECONDS = 5.0
 # inserted regardless of duration, this project's original behavior.
 MIN_EVENT_DURATION_SECONDS = 0
 
+# Seconds of footage to include before start_ts / after end_ts when downloading a clip from
+# Frigate (video.build_clip_url) -- applies to both per-event clips (video_worker.py) and per-visit
+# clips (alert_video_worker.py), and therefore to what gets stored AND sent to Telegram.
+# Per-object-type resolvable via profiles.yaml (video_pre_padding_seconds/
+# video_post_padding_seconds, see profile_config.py) -- these constants are only the hardcoded
+# last-resort fallback, matching the original fixed -5s/+5s window.
+VIDEO_PRE_PADDING_SECONDS = 5
+VIDEO_POST_PADDING_SECONDS = 5
+
 # How long to keep data before retention-cleanup deletes it (matches the default that used to
 # live only in n8n's retention-cleanup.json -- that workflow is now superseded by this service).
 RETENTION_MONTHS = 12

@@ -1086,8 +1086,11 @@ any kind.)
 (`video_worker.py`/`video.py`). Frigate is often still finalizing the recording segment when the
 `end` event fires, so a freshly claimed row waits `VIDEO_INITIAL_WAIT_SECONDS` before the first
 download attempt; the clip is fetched from Frigate's own
-`/api/{camera}/start/{start_ts-5s}/end/{end_ts+5s}/clip.mp4` endpoint (not the event-id endpoint
-`crop.py` uses), and a response at/below `VIDEO_MIN_VALID_BYTES` is treated as Frigate's
+`/api/{camera}/start/{start_ts-pre}/end/{end_ts+post}/clip.mp4` endpoint (not the event-id endpoint
+`crop.py` uses; `pre`/`post` are `video_pre_padding_seconds`/`video_post_padding_seconds`,
+per-object-type resolvable via `profile_config.py`, hardcoded fallback 5s each -- the same window
+governs event and visit clips, stored and Telegram-sent alike, visits resolving against their
+representative event's type), and a response at/below `VIDEO_MIN_VALID_BYTES` is treated as Frigate's
 not-ready-yet placeholder rather than a real clip, retried up to `VIDEO_MAX_ATTEMPTS` times. Only
 the resulting filesystem path (`VIDEO_STORAGE_PATH/{camera}/{YYYY}/{MM}/{DD}/{object_type}-
 {event_id}-{start_ts_epoch}-{start_ts_iso}.mp4` -- epoch for a stable/sortable key, an ISO-ish UTC

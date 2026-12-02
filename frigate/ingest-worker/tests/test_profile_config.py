@@ -87,6 +87,27 @@ def test_min_event_duration_seconds_defaults_section(monkeypatch):
     assert profile_config.min_event_duration_seconds(profile, "person") == 3
 
 
+def test_video_padding_falls_back_to_hardcoded_default(monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_PRE_PADDING_SECONDS", 5)
+    monkeypatch.setattr(config, "VIDEO_POST_PADDING_SECONDS", 5)
+    assert profile_config.video_pre_padding_seconds(None, "car") == 5
+    assert profile_config.video_post_padding_seconds({}, "car") == 5
+
+
+def test_video_padding_defaults_section_and_type_override(monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_PRE_PADDING_SECONDS", 5)
+    monkeypatch.setattr(config, "VIDEO_POST_PADDING_SECONDS", 5)
+    profile = {
+        "defaults": {"video_pre_padding_seconds": 3, "video_post_padding_seconds": 8},
+        "object_types": {"person": {"video_pre_padding_seconds": 10}},
+    }
+    assert profile_config.video_pre_padding_seconds(profile, "car") == 3
+    assert profile_config.video_post_padding_seconds(profile, "car") == 8
+    assert profile_config.video_pre_padding_seconds(profile, "person") == 10
+    # person only overrides pre -- post still comes from defaults:
+    assert profile_config.video_post_padding_seconds(profile, "person") == 8
+
+
 def test_any_ai_events_stage_enabled_true_when_global_on(monkeypatch):
     monkeypatch.setattr(config, "AI_EVENTS_STAGE_ENABLED", True)
     assert profile_config.any_ai_events_stage_enabled({}) is True

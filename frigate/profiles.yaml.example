@@ -148,6 +148,14 @@
 #     drive-by car might legitimately be short too -- set this only for whichever type/camera is
 #     actually flooding rather than globally, if a shorter real event elsewhere would otherwise get
 #     caught by the same threshold.
+#   video_pre_padding_seconds / video_post_padding_seconds -- how many seconds of footage before
+#     the event's (or visit's) start and after its end are included in the clip requested from
+#     Frigate (video.build_clip_url). Applies to both per-event clips (store_video_events /
+#     telegram_events_mode video) and per-visit clips (store_video_alerts / telegram_alerts_mode
+#     video -- resolved against the visit's representative event's type), i.e. to what is stored
+#     on disk AND what is sent to Telegram. Frigate's continuous-recording endpoint itself may pad
+#     a little extra onto either edge, so treat the result as approximate, not frame-exact.
+#     Negative values are clamped to 0. Hardcoded fallback: 5 / 5 (the original fixed window).
 #   ai_image_max_dimension -- the long side (px) of the downscaled copy actually sent to the VLM
 #     and stored in Postgres (raw_events.crop_image_base64) -- a downscale of Frigate's own
 #     best-detection-score snapshot (crop.fetch_frigate_snapshot_base64; see CLAUDE.md's
@@ -230,6 +238,8 @@
 #   store_video_events: false
 #   store_video_alerts: false
 #   store_event_images: false
+#   video_pre_padding_seconds: 5
+#   video_post_padding_seconds: 5
 #   # Plain technical tuning knobs -- defaults: ONLY, never per-type (see the block above).
 #   parallel_limit: 2
 #   stale_minutes: 5
@@ -272,6 +282,7 @@ object_types:
     # store_video_events: true
     # store_video_alerts: true
     # store_event_images: true
+    # video_post_padding_seconds: 10   # keep the car driving away longer
     event_prompt: >-
       This image shows a single moment from one vehicle sighting -- the vehicle being tracked is
       highlighted by a green detection box. In one or two sentences, describe THAT vehicle's
@@ -288,6 +299,7 @@ object_types:
   person:
     chat_path: /REPLACE_WITH_PERSON_SLOT/v1/chat/completions
     timeout_seconds: 180
+    # video_pre_padding_seconds: 10    # see them approaching
     event_prompt: >-
       This image shows a single moment of one person -- the person being tracked is highlighted
       by a green detection box. In one sentence, describe THAT person's clothing colors and what
@@ -306,6 +318,8 @@ object_types:
     chat_path: /REPLACE_WITH_VEHICLE_SLOT/v1/chat/completions
     timeout_seconds: 180
     telegram_events_mode: image
+    # video_pre_padding_seconds: 2
+    # video_post_padding_seconds: 3
     event_prompt: >-
       This image shows a single moment of one dog -- the dog being tracked is highlighted by a
       green detection box. In one sentence, describe THAT dog's breed and what they appear to be

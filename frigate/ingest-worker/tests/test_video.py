@@ -34,6 +34,36 @@ def test_build_clip_url_accepts_epoch_numbers():
     assert url == f"{video.config.FRIGATE_API_BASE}/api/outside/start/1784154170/end/1784154182/clip.mp4"
 
 
+def test_build_clip_url_custom_padding():
+    row = {"camera": "outside", "start_ts": 1784154175.561241, "end_ts": 1784154177.961338}
+    url = video.build_clip_url(row, 10, 2)
+    assert url == f"{video.config.FRIGATE_API_BASE}/api/outside/start/1784154165/end/1784154179/clip.mp4"
+
+
+def test_build_clip_url_negative_padding_clamped_to_zero():
+    row = {"camera": "outside", "start_ts": 1784154175.561241, "end_ts": 1784154177.961338}
+    url = video.build_clip_url(row, -3, -3)
+    assert url == f"{video.config.FRIGATE_API_BASE}/api/outside/start/1784154175/end/1784154177/clip.mp4"
+
+
+def test_video_worker_passes_per_type_padding(monkeypatch):
+    import video_worker
+    captured = {}
+    def fake_download(row, pre=None, post=None):
+        captured.update(pre=pre, post=post)
+        return b"x"
+    monkeypatch.setattr(video_worker.video, "download_clip", fake_download)
+    monkeypatch.setattr(video_worker.video, "store_clip", lambda row, content: "/tmp/x.mp4")
+    monkeypatch.setattr(video_worker.db, "mark_video_done", lambda *a, **k: None)
+    monkeypatch.setattr(video_worker.telegram, "send_video", lambda *a, **k: True)
+    profile = {
+        "defaults": {"store_video_events": True},
+        "object_types": {"dog": {"video_pre_padding_seconds": 2, "video_post_padding_seconds": 15}},
+    }
+    video_worker.process_claimed_event({"id": 1, "objects": "dog", "video_attempt_count": 1}, profile)
+    assert captured == {"pre": 2, "post": 15}
+
+
 def test_primary_object_type_single_label():
     assert video._primary_object_type({"objects": "car"}) == "car"
 

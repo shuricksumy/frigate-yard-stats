@@ -42,7 +42,11 @@ def process_claimed_visit(visit: dict, profile: dict | None = None) -> None:
         "camera": visit["cameras"], "det_id": f"visit-{visit_id}",
     }
     try:
-        content = video.download_clip(clip_row)
+        content = video.download_clip(
+            clip_row,
+            profile_config.video_pre_padding_seconds(profile, object_label),
+            profile_config.video_post_padding_seconds(profile, object_label),
+        )
 
         if store:
             path = video.store_visit_clip(visit, content)

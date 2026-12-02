@@ -22,7 +22,7 @@ import video_worker  # noqa: E402
 
 def test_storage_off_telegram_on_sends_from_memory_and_marks_done_with_no_path(monkeypatch):
     monkeypatch.setattr(config, "TELEGRAM_EVENTS_MODE", "video")
-    monkeypatch.setattr(video_worker.video, "download_clip", lambda row: b"fake-bytes")
+    monkeypatch.setattr(video_worker.video, "download_clip", lambda row, *a, **kw: b"fake-bytes")
 
     def fail_store_clip(*a, **k):
         raise AssertionError("store_clip should never be called when storage is disabled")
@@ -50,7 +50,7 @@ def test_storage_off_telegram_on_sends_from_memory_and_marks_done_with_no_path(m
 def test_storage_off_telegram_send_failure_goes_to_retry(monkeypatch):
     monkeypatch.setattr(config, "TELEGRAM_EVENTS_MODE", "video")
     monkeypatch.setattr(config, "VIDEO_MAX_ATTEMPTS", 5)
-    monkeypatch.setattr(video_worker.video, "download_clip", lambda row: b"fake-bytes")
+    monkeypatch.setattr(video_worker.video, "download_clip", lambda row, *a, **kw: b"fake-bytes")
     monkeypatch.setattr(video_worker.telegram, "send_video", lambda *a, **k: False)  # send failed
 
     marked = {}
@@ -70,7 +70,7 @@ def test_storage_off_telegram_send_failure_goes_to_retry(monkeypatch):
 def test_storage_on_still_stores_and_sends_from_the_same_buffer(monkeypatch):
     monkeypatch.setattr(config, "STORE_VIDEO_EVENTS", True)
     monkeypatch.setattr(config, "TELEGRAM_EVENTS_MODE", "video")
-    monkeypatch.setattr(video_worker.video, "download_clip", lambda row: b"fake-bytes")
+    monkeypatch.setattr(video_worker.video, "download_clip", lambda row, *a, **kw: b"fake-bytes")
     monkeypatch.setattr(video_worker.video, "store_clip", lambda row, content: "/data/video/car-9.mp4")
 
     sent = {}
@@ -91,7 +91,7 @@ def test_storage_on_telegram_send_failure_does_not_undo_the_successful_storage(m
     # existing behavior from before send-without-store existed (see video_worker.py's comment).
     monkeypatch.setattr(config, "STORE_VIDEO_EVENTS", True)
     monkeypatch.setattr(config, "TELEGRAM_EVENTS_MODE", "video")
-    monkeypatch.setattr(video_worker.video, "download_clip", lambda row: b"fake-bytes")
+    monkeypatch.setattr(video_worker.video, "download_clip", lambda row, *a, **kw: b"fake-bytes")
     monkeypatch.setattr(video_worker.video, "store_clip", lambda row, content: "/data/video/car-10.mp4")
     monkeypatch.setattr(video_worker.telegram, "send_video", lambda *a, **k: False)
 
@@ -112,7 +112,7 @@ def test_visit_storage_off_telegram_on_sends_from_memory_and_marks_done_with_no_
     monkeypatch.setattr(config, "TELEGRAM_ALERTS_MODE", "video")
     monkeypatch.setattr(alert_video_worker.db, "get_representative_event_for_visit", lambda visit_id: {"objects": "car"})
     monkeypatch.setattr(alert_video_worker.db, "count_events_for_visit", lambda visit_id: 1)
-    monkeypatch.setattr(alert_video_worker.video, "download_clip", lambda row: b"fake-bytes")
+    monkeypatch.setattr(alert_video_worker.video, "download_clip", lambda row, *a, **kw: b"fake-bytes")
 
     def fail_store(*a, **k):
         raise AssertionError("store_visit_clip should never be called when storage is disabled")
@@ -138,7 +138,7 @@ def test_visit_storage_off_telegram_send_failure_goes_to_retry(monkeypatch):
     monkeypatch.setattr(config, "VIDEO_MAX_ATTEMPTS", 5)
     monkeypatch.setattr(alert_video_worker.db, "get_representative_event_for_visit", lambda visit_id: {"objects": "car"})
     monkeypatch.setattr(alert_video_worker.db, "count_events_for_visit", lambda visit_id: 1)
-    monkeypatch.setattr(alert_video_worker.video, "download_clip", lambda row: b"fake-bytes")
+    monkeypatch.setattr(alert_video_worker.video, "download_clip", lambda row, *a, **kw: b"fake-bytes")
     monkeypatch.setattr(alert_video_worker.telegram, "send_visit_video", lambda *a, **k: False)
 
     marked = {}

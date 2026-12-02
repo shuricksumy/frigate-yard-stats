@@ -22,18 +22,35 @@ def _as_datetime(value) -> datetime:
     return datetime.fromtimestamp(float(value), tz=timezone.utc)
 
 
-def build_clip_url(row: dict) -> str:
-    # Same -5s/+5s padding around the event window as the n8n workflow's "Extract & Filter" code
-    # node (clipUrl), against Frigate's own REST clip endpoint (not the Frigate-event-id endpoint
-    # crop.py uses -- this one takes a camera + epoch-second start/end window directly).
-    start_ts = int(_as_datetime(row["start_ts"]).timestamp()) - 5
-    end_ts = int(_as_datetime(row["end_ts"]).timestamp()) + 5
+def build_clip_url(
+    row: dict,
+    pre_padding_seconds: float | None = None,
+    post_padding_seconds: float | None = None,
+) -> str:
+    # Padding around the event window, against Frigate's own REST clip endpoint (not the
+    # Frigate-event-id endpoint crop.py uses -- this one takes a camera + epoch-second start/end
+    # window directly). Callers pass the per-object-type value resolved via
+    # profile_config.video_pre_padding_seconds/video_post_padding_seconds; None falls back to
+    # config.VIDEO_PRE_PADDING_SECONDS/VIDEO_POST_PADDING_SECONDS (5s each, the original -5s/+5s
+    # the n8n workflow's "Extract & Filter" node used). Negative values are clamped to 0.
+    if pre_padding_seconds is None:
+        pre_padding_seconds = config.VIDEO_PRE_PADDING_SECONDS
+    if post_padding_seconds is None:
+        post_padding_seconds = config.VIDEO_POST_PADDING_SECONDS
+    pre = max(0.0, float(pre_padding_seconds))
+    post = max(0.0, float(post_padding_seconds))
+    start_ts = int(_as_datetime(row["start_ts"]).timestamp() - pre)
+    end_ts = int(_as_datetime(row["end_ts"]).timestamp() + post)
     camera = row["camera"]
     return f"{config.FRIGATE_API_BASE}/api/{camera}/start/{start_ts}/end/{end_ts}/clip.mp4"
 
 
-def download_clip(row: dict) -> bytes:
-    url = build_clip_url(row)
+def download_clip(
+    row: dict,
+    pre_padding_seconds: float | None = None,
+    post_padding_seconds: float | None = None,
+) -> bytes:
+    url = build_clip_url(row, pre_padding_seconds, post_padding_seconds)
     resp = requests.get(url, timeout=30)
     resp.raise_for_status()
     content = resp.content

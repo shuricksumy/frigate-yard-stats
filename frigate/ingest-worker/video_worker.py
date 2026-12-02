@@ -34,7 +34,11 @@ def process_claimed_event(row: dict, profile: dict | None = None) -> None:
         # is a genuinely separate, optional step from here, not a precondition of sending to
         # Telegram; content itself is what gets sent either way, whether or not it's also
         # persisted to disk (see telegram._post_video's own comment).
-        content = video.download_clip(row)
+        content = video.download_clip(
+            row,
+            profile_config.video_pre_padding_seconds(profile, object_label),
+            profile_config.video_post_padding_seconds(profile, object_label),
+        )
 
         if store:
             path = video.store_clip(row, content)

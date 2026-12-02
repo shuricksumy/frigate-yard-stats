@@ -16,7 +16,8 @@ rather than raising.
 
 Two families of settings:
   - Plain per-row settings (telegram_events_mode/telegram_alerts_mode/ai_events_stage_enabled/
-    ai_image_max_dimension/store_event_images) -- resolved fresh for whatever row is currently
+    ai_image_max_dimension/store_event_images/video_pre_padding_seconds/
+    video_post_padding_seconds) -- resolved fresh for whatever row is currently
     being processed, since the worker that owns that row already claims every type regardless
     (crop_worker) or already knows which types to ask an existing object_types-aware claim
     function for (ai_worker). (crop_disabled/crop_frame_offset_pct/crop_padding_pct used to live
@@ -117,6 +118,19 @@ def min_event_duration_seconds(profile: dict | None, object_label: str | None) -
     return _resolve(
         profile, object_label, "min_event_duration_seconds", config.MIN_EVENT_DURATION_SECONDS
     )
+
+
+def video_pre_padding_seconds(profile: dict | None, object_label: str | None) -> float:
+    # Seconds before the event's/visit's start_ts to include in the downloaded clip
+    # (video.build_clip_url). Plain per-row resolution -- the video workers already claim the row,
+    # this only shapes the Frigate clip request. Visits resolve against their representative
+    # event's label, same convention as every other per-visit setting.
+    return _resolve(profile, object_label, "video_pre_padding_seconds", config.VIDEO_PRE_PADDING_SECONDS)
+
+
+def video_post_padding_seconds(profile: dict | None, object_label: str | None) -> float:
+    # Seconds after end_ts to include in the downloaded clip -- see video_pre_padding_seconds.
+    return _resolve(profile, object_label, "video_post_padding_seconds", config.VIDEO_POST_PADDING_SECONDS)
 
 
 def ai_image_max_dimension(profile: dict | None, object_label: str | None) -> int:
