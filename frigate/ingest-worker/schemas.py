@@ -211,7 +211,11 @@ class TextSearchResult(BaseModel):
     objects: str | None
     object_label: str | None
     description: str | None = None
-    distance: float
+    # None for a row found only by its words (full-text keyword match) that has no embedding yet.
+    distance: float | None = None
+    # True when the description contains the query words (Postgres full-text match) -- such rows
+    # always rank ahead of pure semantic matches.
+    keyword_match: bool = False
     # Same fields EventSummary/VisitSummary already expose -- lets the web UI open a result
     # straight into the existing lightbox with no follow-up fetch (there's no GET /visits/{id}
     # single-item endpoint to fetch these for a visit-kind result on demand).

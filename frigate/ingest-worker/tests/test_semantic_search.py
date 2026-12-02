@@ -458,3 +458,75 @@ def test_count_sightings_missing_embedding_reflects_null_rows(conn_ok):
         assert before["sightings"] >= 1
     finally:
         _cleanup_event(event_id)
+
+
+# ---- full-text keyword matching (description_tsv/summary_tsv, websearch_to_tsquery) ----
+
+def _insert_sighting(event_id, description, embedding):
+    db._execute(
+        "INSERT INTO yard_stats.sightings (raw_event_id, object_label, description, embedding) "
+        "VALUES (%s, 'car', %s, %s::vector)",
+        (event_id, description, db._vector_literal(embedding) if embedding else None),
+    )
+
+
+def _fts_search(camera, query_text, max_distance=None):
+    return db.semantic_search_combined(
+        _vec(1.0), limit=50, source="events", camera=camera,
+        query_text=query_text, max_distance=max_distance,
+    )
+
+
+def test_keyword_match_is_whole_word_not_substring(conn_ok):
+    camera = f"pytest-fts-{uuid.uuid4()}"
+    event_id = _insert_event(camera)
+    try:
+        _insert_sighting(event_id, "white sedan, indication of a turn signal near the location", _vec(-1.0))
+        results = _fts_search(camera, "cat", max_distance=0.1)
+        assert results == []  # "cat" inside indiCATion/loCATion must not match
+    finally:
+        _cleanup_event(event_id)
+
+
+def test_keyword_match_stems_and_matches_words_anywhere(conn_ok):
+    camera = f"pytest-fts-{uuid.uuid4()}"
+    event_id = _insert_event(camera)
+    try:
+        # Far from the query vector, so only the keyword match can bring it back under a cutoff.
+        _insert_sighting(event_id, "a police patrol vehicle, dark blue car, two dogs on the lawn", _vec(-1.0))
+        assert {r["id"] for r in _fts_search(camera, "dog", max_distance=0.1)} == {event_id}
+        # Both words, not adjacent in the text.
+        assert {r["id"] for r in _fts_search(camera, "police car", max_distance=0.1)} == {event_id}
+        # Quoted = exact phrase: "police car" isn't an adjacent phrase in this description.
+        assert _fts_search(camera, '"police car"', max_distance=0.1) == []
+    finally:
+        _cleanup_event(event_id)
+
+
+def test_keyword_match_ranks_ahead_of_closer_distance_rows(conn_ok):
+    camera = f"pytest-fts-{uuid.uuid4()}"
+    close_id = _insert_event(camera)
+    keyword_id = _insert_event(camera)
+    try:
+        _insert_sighting(close_id, "grey hatchback parked", _vec(1.0))
+        _insert_sighting(keyword_id, "ladder rack on a white van", _vec(-1.0))
+        results = _fts_search(camera, "ladder")
+        assert [r["id"] for r in results][:2] == [keyword_id, close_id]
+        assert results[0]["keyword_match"] is True
+    finally:
+        _cleanup_event(close_id)
+        _cleanup_event(keyword_id)
+
+
+def test_keyword_match_finds_row_without_embedding(conn_ok):
+    camera = f"pytest-fts-{uuid.uuid4()}"
+    event_id = _insert_event(camera)
+    try:
+        _insert_sighting(event_id, "delivery truck with a lift gate", None)
+        results = _fts_search(camera, "lift gate")
+        assert [r["id"] for r in results] == [event_id]
+        assert results[0]["distance"] is None
+        # Without a keyword, a row with no embedding still isn't a candidate.
+        assert _fts_search(camera, None) == []
+    finally:
+        _cleanup_event(event_id)

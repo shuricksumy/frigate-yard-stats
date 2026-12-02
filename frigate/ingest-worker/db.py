@@ -1,7 +1,6 @@
 import contextlib
 import logging
 import os
-import re
 import threading
 import time
 from datetime import datetime
@@ -2535,9 +2534,36 @@ def semantic_search_combined(
     branches = []
     params: list = []
 
+    # Keyword matching is Postgres full-text search (websearch_to_tsquery over the generated,
+    # GIN-indexed description_tsv/summary_tsv columns -- see schema.sql), not a regex. Whole words
+    # with English stemming ("dogs" finds "dog"; "cat" never matches "indication"/"location", the
+    # bug that once made a plain ILIKE fallback return 24 unrelated results), several words match
+    # anywhere in the text rather than only as one adjacent phrase, and "quoted text" still
+    # means an exact phrase (websearch syntax). A query made only of stop words ("the") parses to
+    # an empty tsquery, which matches nothing -- the result is then pure semantic ranking.
+    #
+    # A keyword match also no longer requires an embedding: a row whose embedding is NULL (from
+    # before semantic search existed, or an embed call that failed) is still found by its words,
+    # with distance NULL (sorted after every row that has one).
+    keyword = query_text.strip() if query_text and query_text.strip() else None
+    tsquery_sql = "websearch_to_tsquery('english', %s)"
+
+    def _branch_select_params() -> list:
+        # Order matches the SELECT list: the distance CASE's vector, then keyword_match's query.
+        p = [vector_literal]
+        if keyword:
+            p.append(keyword)
+        return p
+
+    def _presence_clause(embedding_col: str, tsv_col: str, branch_params: list) -> str:
+        if keyword:
+            branch_params.append(keyword)
+            return f"({embedding_col} IS NOT NULL OR {tsv_col} @@ {tsquery_sql})"
+        return f"{embedding_col} IS NOT NULL"
+
     if source in (None, "events"):
-        clauses = ["s.embedding IS NOT NULL"]
-        branch_params: list = [vector_literal]
+        branch_params: list = _branch_select_params()
+        clauses = [_presence_clause("s.embedding", "s.description_tsv", branch_params)]
         if start:
             clauses.append("re.start_ts >= %s")
             branch_params.append(start)
@@ -2550,12 +2576,15 @@ def semantic_search_combined(
         if camera:
             clauses.append("re.camera = %s")
             branch_params.append(camera)
+        keyword_select = f"(s.description_tsv @@ {tsquery_sql})" if keyword else "false"
         branches.append((
             f"""
             SELECT 'event' AS kind, re.id AS id, s.id AS sighting_id, re.start_ts, re.camera,
-                   re.objects, s.object_label, s.description, s.embedding <=> %s::vector AS distance,
+                   re.objects, s.object_label, s.description,
+                   CASE WHEN s.embedding IS NULL THEN NULL ELSE s.embedding <=> %s::vector END AS distance,
                    (re.crop_image_base64 IS NOT NULL OR re.image_path IS NOT NULL) AS has_image,
-                   (re.video_path IS NOT NULL) AS has_video, re.ai_status
+                   (re.video_path IS NOT NULL) AS has_video, re.ai_status,
+                   {keyword_select} AS keyword_match
             FROM yard_stats.sightings s
             JOIN yard_stats.raw_events re ON re.id = s.raw_event_id
             WHERE {' AND '.join(clauses)}
@@ -2568,10 +2597,9 @@ def semantic_search_combined(
         # convention GET /visits/{id}/thumbnail already applies server-side, so a search result
         # never hides a thumbnail that's actually fetchable. object_types filters by array-overlap
         # against v.objects (matching _build_visits_query's own semantics), not a single
-        # object_label equality -- a whole-visit summary has no one type the way a per-image
-        # analysis under the now-removed alert stage used to.
-        clauses = ["vsum.embedding IS NOT NULL"]
-        branch_params = [vector_literal]
+        # object_label equality -- a whole-visit summary has no one type.
+        branch_params = _branch_select_params()
+        clauses = [_presence_clause("vsum.embedding", "vsum.summary_tsv", branch_params)]
         if start:
             clauses.append("v.start_ts >= %s")
             branch_params.append(start)
@@ -2584,11 +2612,12 @@ def semantic_search_combined(
         if camera:
             clauses.append("v.cameras = %s")
             branch_params.append(camera)
+        keyword_select = f"(vsum.summary_tsv @@ {tsquery_sql})" if keyword else "false"
         branches.append((
             f"""
             SELECT 'visit' AS kind, v.id AS id, vsum.id AS sighting_id, v.start_ts, v.cameras AS camera,
                    v.objects, v.objects AS object_label, vsum.summary AS description,
-                   vsum.embedding <=> %s::vector AS distance,
+                   CASE WHEN vsum.embedding IS NULL THEN NULL ELSE vsum.embedding <=> %s::vector END AS distance,
                    COALESCE((
                        SELECT re.crop_image_base64 IS NOT NULL OR re.image_path IS NOT NULL
                        FROM yard_stats.raw_events re
@@ -2596,7 +2625,8 @@ def semantic_search_combined(
                        ORDER BY re.start_ts ASC, re.id ASC
                        LIMIT 1
                    ), false) AS has_image,
-                   (v.video_path IS NOT NULL) AS has_video, v.summary_status AS ai_status
+                   (v.video_path IS NOT NULL) AS has_video, v.summary_status AS ai_status,
+                   {keyword_select} AS keyword_match
             FROM yard_stats.visit_summaries vsum
             JOIN yard_stats.visits v ON v.id = vsum.visit_id
             WHERE {' AND '.join(clauses)}
@@ -2604,76 +2634,25 @@ def semantic_search_combined(
             branch_params,
         ))
 
-    for query, branch_params in branches:
+    for _query, branch_params in branches:
         params.extend(branch_params)
     combined = " UNION ALL ".join(q for q, _ in branches)
 
-    keyword_pattern = None
-    if query_text and query_text.strip():
-        # WHOLE-WORD (Postgres's `~*` case-insensitive regex with `\y` word-boundary anchors), not
-        # a plain ILIKE substring: confirmed live that a plain `ILIKE '%cat%'` fallback (the
-        # original implementation) matched "indi-CAT-ion"/"lo-CAT-ion" for query "cat", returning
-        # 24 completely unrelated results with nothing actually about a cat anywhere in the
-        # dataset. re.escape keeps the caller's free text safe to embed inside the regex pattern
-        # (it's still passed as a bound param, never concatenated into the SQL string, so this is
-        # about correct regex semantics, not injection).
-        keyword_pattern = r"\y" + re.escape(query_text.strip()) + r"\y"
-
-    # A pure distance cutoff/ranking can bury a sighting whose description literally contains the
-    # query word, in two different ways: (1) its own distance can land just past a cutoff (a
-    # general-purpose embedding model weights a sentence's dominant subject more than a short
-    # trailing clause -- confirmed: "...an adult wearing a grey t-shirt... with a small dog
-    # nearby" for query "dog" landed at distance 0.457, just outside a 0.45 cutoff, despite the
-    # literal word being present), or (2) even once let into the candidate pool via the OR below,
-    # a plain `ORDER BY distance ASC LIMIT` can still truncate it away if enough other,
-    # unrelated-but-closer-by-distance rows exist ahead of it -- confirmed live in production:
-    # "police car" was a literal substring in two real sightings (both with valid, already-stored
-    # embeddings), but neither ranked in the top 20, or even the top 1000, of a plain
-    # distance-ranked search against this deployment's small/general embedding model, which
-    # doesn't weight "police" strongly relative to the hundreds of other car descriptions in the
-    # corpus. The keyword OR-clause let them into the qualifying set, but the LIMIT still cut them
-    # off before they were ever reached. Fixed by sorting a keyword match ahead of every
-    # pure-distance row (`ORDER BY keyword-match DESC, distance ASC`) so a literal match is
-    # guaranteed to survive the LIMIT regardless of how the embedding model itself scores it --
-    # this applies even when max_distance isn't set at all (the "Show everything" precision
-    # preset), which previously had no keyword-fallback protection whatsoever.
-    #
-    # max_distance filters on the computed `distance` column, which isn't addressable in a WHERE
-    # clause within the same SELECT it's computed in (no correlated CTE per branch) -- wrapping the
-    # union in a subquery is the simplest way to filter post-computation without duplicating the
-    # `<=>` expression (and its params) into every branch's own WHERE clause. The keyword-priority
-    # ORDER BY needs this same subquery wrap for a different reason: Postgres only allows a plain
-    # UNION/UNION ALL's own ORDER BY to reference bare result column names, not an expression like
-    # `description ~* pattern` (confirmed live: `psycopg2.errors.FeatureNotSupported: invalid
-    # UNION/INTERSECT/EXCEPT ORDER BY clause` when this was first tried directly on the bare
-    # `combined` UNION ALL) -- wrapping in `SELECT * FROM (...) AS combined` turns it into an
-    # ordinary single SELECT, where an arbitrary ORDER BY expression is fine.
-    order_clause = "ORDER BY (description ~* %s) DESC, distance ASC" if keyword_pattern else "ORDER BY distance ASC"
-
+    # A keyword match always sorts ahead of every pure-distance row. A distance cutoff/ranking
+    # alone can bury a description that literally contains the query words -- confirmed live:
+    # "police car" was literally present in two real sightings that ranked 82nd and 1048th by
+    # cosine distance against this deployment's small, general embedding model, and "...with a
+    # small dog nearby" landed just past a 0.45 cutoff for query "dog". The keyword_match OR
+    # below lets such rows past max_distance, and the ORDER BY keeps them from being truncated
+    # by the LIMIT. The union is wrapped in a subquery because a bare UNION's ORDER BY can't
+    # reference an expression, and max_distance filters a column computed inside it.
+    sql = f"SELECT * FROM ({combined}) AS combined"
     if max_distance is not None:
-        if keyword_pattern:
-            sql = (
-                f"SELECT * FROM ({combined}) AS combined "
-                f"WHERE distance <= %s OR description ~* %s {order_clause} LIMIT %s"
-            )
-            params.append(max_distance)
-            params.append(keyword_pattern)
-            params.append(keyword_pattern)
-        else:
-            sql = f"SELECT * FROM ({combined}) AS combined WHERE distance <= %s {order_clause} LIMIT %s"
-            params.append(max_distance)
-    else:
-        if keyword_pattern:
-            sql = f"SELECT * FROM ({combined}) AS combined {order_clause} LIMIT %s"
-            params.append(keyword_pattern)
-        else:
-            sql = f"{combined} {order_clause} LIMIT %s"
+        sql += " WHERE distance <= %s OR keyword_match"
+        params.append(max_distance)
+    sql += " ORDER BY keyword_match DESC, distance ASC NULLS LAST LIMIT %s"
     params.append(limit)
-    return _execute(
-        sql,
-        params,
-        fetch=True,
-    )
+    return _execute(sql, params, fetch=True)
 
 
 def fail_ai_event(event_id: int, max_attempts: int) -> dict:

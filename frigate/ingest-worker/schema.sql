@@ -249,3 +249,17 @@ CREATE INDEX IF NOT EXISTS idx_sightings_embedding ON yard_stats.sightings
   USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_visit_summaries_embedding ON yard_stats.visit_summaries
   USING hnsw (embedding vector_cosine_ops);
+
+-- Full-text keyword search for the Search tab (db.semantic_search_combined) -- replaces a
+-- `description ~* '\yword\y'` regex fallback that could use no index and treated a multi-word
+-- query as one exact adjacent phrase. Generated + STORED, so every insert/update keeps it in sync
+-- with no application code involved; 'english' gives stemming (dogs -> dog) and stop-word removal.
+-- Adding a STORED generated column rewrites the table once -- cheap here, these tables hold short
+-- text only (no images). GET /events / GET /visits' `q` filter deliberately stays a substring
+-- ILIKE: whole-word matching would break partial plate searches (e.g. "10MO" for "10MO407").
+ALTER TABLE yard_stats.sightings ADD COLUMN IF NOT EXISTS description_tsv tsvector
+  GENERATED ALWAYS AS (to_tsvector('english', coalesce(description, ''))) STORED;
+CREATE INDEX IF NOT EXISTS idx_sightings_description_tsv ON yard_stats.sightings USING gin (description_tsv);
+ALTER TABLE yard_stats.visit_summaries ADD COLUMN IF NOT EXISTS summary_tsv tsvector
+  GENERATED ALWAYS AS (to_tsvector('english', coalesce(summary, ''))) STORED;
+CREATE INDEX IF NOT EXISTS idx_visit_summaries_summary_tsv ON yard_stats.visit_summaries USING gin (summary_tsv);

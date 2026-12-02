@@ -202,7 +202,8 @@
               <p class="search-result-description" x-text="result.description"></p>
               <div class="badges">
                 <span class="badge" x-text="result.kind"></span>
-                <span class="badge match-badge" :title="'cosine distance ' + result.distance.toFixed(3)" x-text="matchPercent(result.distance) + '% match'"></span>
+                <span class="badge match-badge" x-show="result.keyword_match">keyword</span>
+                <span class="badge match-badge" x-show="result.distance !== null && result.distance !== undefined" :title="result.distance != null ? 'cosine distance ' + result.distance.toFixed(3) : ''" x-text="result.distance != null ? matchPercent(result.distance) + '% match' : ''"></span>
                 <span class="badge" x-show="result.has_video">video</span>
               </div>
             </div>
