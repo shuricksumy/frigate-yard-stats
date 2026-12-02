@@ -375,6 +375,7 @@ _REQUEUE_TARGETS = {
     ("raw_events", "video"): ("yard_stats.raw_events", "video_status", "video_attempt_count", "video_status_changed_at"),
     ("raw_events", "ai"): ("yard_stats.raw_events", "ai_status", "ai_attempt_count", "ai_status_changed_at"),
     ("visits", "video"): ("yard_stats.visits", "video_status", "video_attempt_count", "video_status_changed_at"),
+    ("visits", "summary"): ("yard_stats.visits", "summary_status", "summary_attempt_count", "summary_status_changed_at"),
 }
 
 
@@ -2878,17 +2879,43 @@ def scheduled_report_exists(group_key: str, schedule_name: str, camera: str, win
     return bool(rows)
 
 
-def list_scheduled_reports(limit: int = 20) -> list[dict]:
+def _scheduled_reports_filter(start, end, camera, group_key, schedule_name, status) -> tuple[str, list]:
+    clauses, params = [], []
+    for sql, value in (("window_start >= %s", start), ("window_start < %s", end),
+                       ("camera = %s", camera), ("group_key = %s", group_key),
+                       ("schedule_name = %s", schedule_name), ("status = %s", status)):
+        if value is not None and value != "":
+            clauses.append(sql)
+            params.append(value)
+    return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+
+def list_scheduled_reports(limit: int = 20, offset: int = 0, start: datetime | None = None,
+                           end: datetime | None = None, camera: str | None = None,
+                           group_key: str | None = None, schedule_name: str | None = None,
+                           status: str | None = None) -> list[dict]:
+    """Generated scheduled reports, newest window first. start/end filter on window_start."""
+    where, params = _scheduled_reports_filter(start, end, camera, group_key, schedule_name, status)
     return _execute(
-        """
+        f"""
         SELECT id, group_key, schedule_name, camera, window_start, window_end, status,
                attempt_count, report_text, telegram_message_id, created_at, status_changed_at,
                input_info
         FROM yard_stats.scheduled_reports
-        ORDER BY created_at DESC LIMIT %s
+        {where}
+        ORDER BY window_start DESC, id DESC LIMIT %s OFFSET %s
         """,
-        (limit,), fetch=True,
+        (*params, limit, offset), fetch=True,
     )
+
+
+def count_scheduled_reports(start: datetime | None = None, end: datetime | None = None,
+                            camera: str | None = None, group_key: str | None = None,
+                            schedule_name: str | None = None, status: str | None = None) -> int:
+    where, params = _scheduled_reports_filter(start, end, camera, group_key, schedule_name, status)
+    rows = _execute(f"SELECT count(*)::int AS n FROM yard_stats.scheduled_reports {where}",
+                    tuple(params), fetch=True)
+    return rows[0]["n"] if rows else 0
 
 
 # ---- Hourly digests (hourly_summaries.py) ----

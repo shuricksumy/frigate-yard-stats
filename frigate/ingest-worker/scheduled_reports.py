@@ -399,7 +399,8 @@ def _find_group(profile: dict | None, group_key: str) -> dict:
 
 
 def preview(profile: dict | None, group_key: str, camera: str, schedule_name: str | None = None,
-            hours: float | None = None, now: datetime | None = None, source: str = "hourly") -> dict:
+            hours: float | None = None, now: datetime | None = None, source: str = "hourly",
+            start: datetime | None = None, end: datetime | None = None) -> dict:
     """Generates (but never records) a report on demand -- backs POST /reports/scheduled/preview
     and the admin page's "Generate report" button. Window: the most recent window of
     `schedule_name`, or else the last `hours` hours (default 24) ending now. Never recorded in
@@ -409,7 +410,13 @@ def preview(profile: dict | None, group_key: str, camera: str, schedule_name: st
     group = _find_group(profile, group_key)
     tz = report_timezone(profile)
     now_local = (now or datetime.now(timezone.utc)).astimezone(tz)
-    if schedule_name:
+    if start is not None:
+        start_dt = start.astimezone(tz)
+        end_dt = (end or now_local).astimezone(tz)
+        schedule = {"name": "custom", "title": f"Report {start_dt:%d.%m %H:%M} – {end_dt:%d.%m %H:%M}",
+                    "send_when_empty": True}
+        schedule_name = None
+    elif schedule_name:
         schedule = next((s for s in group["schedules"] if s["name"] == schedule_name), None)
         if schedule is None:
             raise KeyError(f"Unknown schedule {schedule_name!r} in group {group_key!r}")

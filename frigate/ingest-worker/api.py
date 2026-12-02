@@ -493,17 +493,60 @@ def get_scheduled_reports(limit: int = Query(20, ge=1, le=200)):
     return {**scheduled_reports.describe(_profile), "recent": db.list_scheduled_reports(limit)}
 
 
+def _parse_month(month: str | None, profile) -> tuple[datetime | None, datetime | None]:
+    if not month:
+        return None, None
+    try:
+        first = datetime.strptime(month, "%Y-%m").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="month must look like 2026-12")
+    win = hourly_summaries.period_window(profile, "month", first)
+    return win["since"], win["until"]
+
+
+@app.get("/reports/scheduled/history", tags=["reports"], dependencies=[Depends(require_api_key)])
+def get_scheduled_report_history(
+    month: str | None = Query(None, description="Only reports whose window starts in this month (YYYY-MM, reports timezone). Omit for all time."),
+    camera: str | None = Query(None),
+    group: str | None = Query(None, description="Report group key ('all', 'car+truck', ...)"),
+    schedule: str | None = Query(None, description="Schedule name ('night', 'day', ...)"),
+    status: str | None = Query(None, pattern="^(processing|retry|failed|done|skipped)$"),
+    limit: int = Query(20, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Every generated scheduled report, newest window first, filterable and paged -- backs the
+    admin page's Report history. `total` counts every match, ignoring limit/offset."""
+    start, end = _parse_month(month, _profile)
+    filters = dict(start=start, end=end, camera=camera, group_key=group, schedule_name=schedule, status=status)
+    return {
+        "total": db.count_scheduled_reports(**filters),
+        "limit": limit, "offset": offset,
+        "items": db.list_scheduled_reports(limit, offset, **filters),
+    }
+
+
 @app.get("/reports/hourly", tags=["reports"], dependencies=[Depends(require_api_key)])
 def get_hourly_summaries(
-    hours: int = Query(48, ge=1, le=24 * 14, description="How many hours back to show, ending with the current hour"),
+    hours: int = Query(48, ge=1, le=24 * 14, description="How many hours back to show, ending with the current hour (ignored when `view` is given)"),
     camera: str | None = Query(None, description="Only this camera"),
+    view: str | None = Query(None, pattern="^(day|week|month)$", description="A calendar period instead of the last N hours: day and week have one cell per hour, month one cell per day"),
+    date_: str | None = Query(None, alias="date", description="Any date inside the period (YYYY-MM-DD, reports timezone). Default: today."),
 ):
     """What the database holds in hourly digests (hourly_summaries.py) -- backs the admin page's
     coverage grid: one cell per camera x object type x hour that had events or has a digest, each
     with a state (done / no_text / stale / pending / collecting / processing / retry / failed /
-    off), plus totals and the active settings. Digest text isn't included; see
-    GET /reports/hourly/{id}."""
-    return hourly_summaries.coverage(_profile, hours, camera)
+    off), plus totals and the active settings. With `view`, a calendar period with `prev`/`next`
+    dates for paging; `view=month` returns `day_cells` (hours rolled up per day) instead of
+    `cells`. Digest text isn't included; see GET /reports/hourly/{id}."""
+    if view is None:
+        return hourly_summaries.coverage(_profile, hours, camera)
+    anchor = None
+    if date_:
+        try:
+            anchor = datetime.strptime(date_, "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="date must look like 2026-12-02")
+    return hourly_summaries.period_coverage(_profile, view, anchor, camera)
 
 
 @app.get("/reports/hourly/{summary_id}", tags=["reports"], dependencies=[Depends(require_api_key)])
@@ -531,13 +574,28 @@ def preview_scheduled_report(
     group: str = Query(scheduled_reports.ALL_GROUP_KEY, description="Report group key from GET /reports/scheduled ('all', or e.g. 'person' / 'car+truck') -- picks the object types and prompt"),
     send: bool = Query(False, description="Also send the result to Telegram. Never recorded, so it doesn't stop the real scheduled send."),
     source: str = Query("hourly", pattern="^(hourly|raw)$", description="'hourly' (default): built from the stored hourly digests, with raw sightings only for hours that have none. 'raw': every sighting goes to the model -- slow on a busy window, for when the digests are missing or suspect."),
+    start: datetime | None = Query(None, description="Custom window start (ISO 8601, with timezone). Takes precedence over schedule/hours."),
+    end: datetime | None = Query(None, description="Custom window end (ISO 8601). Defaults to now when only start is given."),
 ):
-    """Generates a report on demand -- a schedule's most recent window, or the last N hours --
-    for trying out a prompt or getting a report right now. Backs the admin page's "Generate
-    report" button. Works even when reports aren't enabled/scheduled (uses the defaults: prompt).
-    Always produces text (even for an empty window)."""
+    """Generates a report on demand -- a custom start/end range, a schedule's most recent window,
+    or the last N hours -- for trying out a prompt or getting a report right now. Backs the admin
+    page's "Generate report" button. Works even when reports aren't enabled/scheduled (uses the
+    defaults: prompt). Always produces text (even for an empty window)."""
+    if end is not None and start is None:
+        raise HTTPException(status_code=400, detail="end needs a start")
+    if start is not None:
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        end = (end or datetime.now(timezone.utc))
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        if end <= start:
+            raise HTTPException(status_code=400, detail="end must be after start")
+        if end - start > timedelta(days=31):
+            raise HTTPException(status_code=400, detail="A custom range can be at most 31 days")
     try:
-        result = scheduled_reports.preview(_profile, group, camera, schedule_name=schedule, hours=hours, source=source)
+        result = scheduled_reports.preview(_profile, group, camera, schedule_name=schedule, hours=hours,
+                                           source=source, start=start, end=end)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0]))
     except Exception as exc:
@@ -750,7 +808,7 @@ def admin_reindex_vector():
 @app.post("/admin/queue/requeue-failed", tags=["admin"], dependencies=[Depends(require_api_key)])
 def admin_requeue_failed(
     table: str = Query(..., description="'raw_events' or 'visits'"),
-    stage: str = Query(..., description="raw_events: 'crop'/'video'/'ai'. visits: 'video'."),
+    stage: str = Query(..., description="raw_events: 'crop'/'video'/'ai'. visits: 'video'/'summary'."),
 ):
     """Resets every row currently stuck at {stage}_status='failed' back to 'retry' with a fresh
     attempt count, so the next poll tick/claim picks it back up -- the exact fix
@@ -766,7 +824,7 @@ def admin_requeue_failed(
 @app.post("/admin/queue/skip-failed", tags=["admin"], dependencies=[Depends(require_api_key)])
 def admin_skip_failed(
     table: str = Query(..., description="'raw_events' or 'visits'"),
-    stage: str = Query(..., description="raw_events: 'crop'/'video'/'ai'. visits: 'video'."),
+    stage: str = Query(..., description="raw_events: 'crop'/'video'/'ai'. visits: 'video'/'summary'."),
     days: int = Query(7, ge=1, description="Mark {stage}_status='failed' rows older than this many days as 'skipped' instead of retrying them."),
 ):
     """The other lever for a stuck 'failed' bucket, alongside requeue-failed above -- some

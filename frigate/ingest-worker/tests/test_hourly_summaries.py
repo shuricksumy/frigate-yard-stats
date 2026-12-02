@@ -355,3 +355,66 @@ def test_coverage_states_pending_and_off(scene):
     cov = hs.coverage(_profile(label), hours=6, camera=camera)
     states = {c["object_type"]: c["state"] for c in cov["cells"]}
     assert states == {label: "pending", other: "off"}
+
+
+# ---- calendar periods (admin page Day / Week / Month views) ----
+
+DUBLIN = {"reports": {"enabled": True, "timezone": "Europe/Dublin"}}
+NOW = datetime(2026, 12, 2, 20, 30, tzinfo=UTC)  # a Wednesday
+
+
+def test_period_window_day_week_month_and_paging():
+    day = hs.period_window(DUBLIN, "day", now=NOW)
+    assert (day["date"], day["prev"], day["next"], day["is_current"]) == ("2026-12-02", "2026-12-01", None, True)
+    assert day["since"].isoformat() == "2026-12-02T00:00:00+00:00"
+
+    week = hs.period_window(DUBLIN, "week", datetime(2026, 11, 26).date(), now=NOW)
+    assert week["first_day"].isoformat() == "2026-11-23"  # Monday
+    assert (week["prev"], week["next"], week["is_current"]) == ("2026-11-16", "2026-11-30", False)
+
+    month = hs.period_window(DUBLIN, "month", datetime(2026, 3, 15).date(), now=NOW)
+    assert month["label"] == "March 2026"
+    assert (month["prev"], month["next"]) == ("2026-02-01", "2026-04-01")
+    # Summer time: local midnight of 1 April is 23:00 UTC the day before.
+    assert month["until"].astimezone(UTC).isoformat() == "2026-03-31T23:00:00+00:00"
+    assert hs.period_window(DUBLIN, "month", now=NOW)["next"] is None  # can't page into the future
+
+
+def test_period_window_rejects_unknown_view():
+    with pytest.raises(ValueError):
+        hs.period_window(DUBLIN, "year", now=NOW)
+
+
+def test_month_view_rolls_hours_up_into_days(scene, fake_llm):
+    camera, label, hour = scene
+    _event(camera, label, hour + timedelta(minutes=5), description="a")
+    _event(camera, label, hour + timedelta(hours=1, minutes=5), description="b")
+    profile = _profile(label)
+    hs.run_once(profile)
+    _event(camera, label, hour + timedelta(minutes=40), description="late")  # makes the first hour stale
+
+    cov = hs.period_coverage(profile, "month", hour.date(), camera)
+    assert cov["granularity"] == "day" and cov["cells"] == []
+    assert hour.date().isoformat() in cov["days"]
+    by_day = {}
+    for c in cov["day_cells"]:
+        by_day.setdefault(c["day"], []).append(c)
+    total_events = sum(c["event_count"] for cells in by_day.values() for c in cells)
+    assert total_events == 3
+    states = {s for cells in by_day.values() for c in cells for s in c["states"]}
+    assert states == {"done", "stale"}
+    # A day still being worked on shows as such, and nothing failed.
+    assert any(c["state"] == "stale" for cells in by_day.values() for c in cells)
+    assert not any(c["has_failed"] for cells in by_day.values() for c in cells)
+
+    day = hs.period_coverage(profile, "day", hour.date(), camera)
+    assert day["granularity"] == "hour" and len(day["hours"]) == 24
+
+
+def test_hourly_api_period_view_and_bad_date():
+    from fastapi.testclient import TestClient
+    import api
+    client = TestClient(api.app)
+    h = {"X-API-Key": "test-key"}
+    assert client.get("/reports/hourly?view=day&date=02-12-2026", headers=h).status_code == 400
+    assert client.get("/reports/hourly?view=year", headers=h).status_code == 422

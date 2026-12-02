@@ -143,20 +143,47 @@ function adminApp() {
     aiReportResult: "",
     aiReportResultMeta: "",
     aiReportSource: "hourly",
+    aiReportFrom: "",
+    aiReportTo: "",
 
     // Hourly digests -- GET /reports/hourly (hourly_summaries.py).
     hourly: null,
-    hourlyHours: 24,
+    hourlyView: "day",   // day | week | month -- a calendar period, paged with prev/next
+    hourlyDate: "",      // any date inside the period (YYYY-MM-DD); "" = today
     hourlyCamera: "",
     hourlyLoading: false,
     hourlyError: "",
     hourlyDetail: null,
     hourlyRegenerating: false,
 
+    // Report history -- GET /reports/scheduled/history, paged and filtered.
+    hist: null,
+    histMonth: "",       // YYYY-MM, "" = all time
+    histCamera: "",
+    histGroup: "",
+    histSchedule: "",
+    histStatus: "",
+    histOffset: 0,
+    histLimit: 15,
+    histLoading: false,
+    histError: "",
+    histOpenId: null,
+
+    // Page tabs -- kept in the URL hash so a reload or a bookmark lands on the same tab.
+    tabs: [
+      { key: "overview", label: "Overview" },
+      { key: "queue", label: "Queue" },
+      { key: "maintenance", label: "Maintenance" },
+      { key: "reports", label: "Reports" },
+    ],
+    tab: "overview",
+
     fmtBytes,
     fmtNum,
 
     init() {
+      this._tabFromHash();
+      window.addEventListener("hashchange", () => this._tabFromHash());
       this.fetchVersionInfo();
       const stored = getCookie(API_KEY_COOKIE);
       if (stored) {
@@ -164,6 +191,42 @@ function adminApp() {
         this.hasApiKey = true;
         this.refreshAll();
       }
+    },
+
+    _tabFromHash() {
+      const key = (location.hash || "").replace("#", "");
+      const t = this.tabs.some((x) => x.key === key) ? key : "overview";
+      if (t !== this.tab) {
+        this.tab = t;
+        if (this.hasApiKey) this._loadTab();
+      }
+    },
+
+    setTab(key) {
+      if (location.hash !== "#" + key) history.replaceState(null, "", "#" + key);
+      this.tab = key;
+      this._loadTab();
+    },
+
+    // The Reports tab's data is only fetched while that tab is open.
+    _loadTab() {
+      if (this.tab === "reports") {
+        this.loadHourly();
+        this.loadHistory();
+      }
+    },
+
+    // A small count next to a tab name when something there needs attention.
+    tabBadge(key) {
+      if (key === "queue" && this.overview) {
+        const failed = this.stageList().reduce((n, st) => n + (st.counts.failed || 0), 0);
+        return failed ? fmtNum(failed) + " failed" : "";
+      }
+      if (key === "reports" && this.hourly && this.hourly.totals) {
+        const n = (this.hourly.totals.failed || 0);
+        return n ? n + " failed" : "";
+      }
+      return "";
     },
 
     // GET /status is unauthenticated (same tier as /health) -- the footer shows regardless of
@@ -229,7 +292,8 @@ function adminApp() {
     },
 
     async _get(path) {
-      const resp = await fetch(apiUrl(path), { headers: this._headers() });
+      // no-store: live numbers -- a browser-cached copy would show an old state after a refresh.
+      const resp = await fetch(apiUrl(path), { headers: this._headers(), cache: "no-store" });
       if (resp.status === 401) {
         this.logout();
         throw new Error("API key rejected");
@@ -271,8 +335,81 @@ function adminApp() {
         // the report UI's own Camera filter.
         this._get("/cameras").then((d) => { this.cameras = d.cameras || []; }).catch(() => {});
       }
-      this._get("/reports/scheduled").then((d) => { this.aiReportConfig = d; }).catch(() => {});
-      this.loadHourly();
+      this._get("/reports/scheduled?limit=1").then((d) => { this.aiReportConfig = d; }).catch(() => {});
+      this._loadTab();
+    },
+
+    // ---- Report history ----
+
+    async loadHistory(resetOffset) {
+      if (resetOffset) this.histOffset = 0;
+      this.histLoading = true;
+      this.histError = "";
+      try {
+        const params = new URLSearchParams({ limit: String(this.histLimit), offset: String(this.histOffset) });
+        for (const [k, v] of [["month", this.histMonth], ["camera", this.histCamera], ["group", this.histGroup],
+                              ["schedule", this.histSchedule], ["status", this.histStatus]]) {
+          if (v) params.set(k, v);
+        }
+        this.hist = await this._get("/reports/scheduled/history?" + params);
+      } catch (e) {
+        this.histError = "Failed to load report history: " + e.message;
+      } finally {
+        this.histLoading = false;
+      }
+    },
+
+    histPage(direction) {
+      this.histOffset = Math.max(0, this.histOffset + direction * this.histLimit);
+      this.histOpenId = null;
+      this.loadHistory();
+    },
+
+    histThisMonth() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    },
+
+    histMonthStep(delta) {
+      // From "all time", stepping back lands on this month itself.
+      if (!this.histMonth) {
+        if (delta > 0) return;
+        this.histMonth = this.histThisMonth();
+        return this.loadHistory(true);
+      }
+      const [y, m] = this.histMonth.split("-").map(Number);
+      const d = new Date(y, m - 1 + delta, 1);
+      const next = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      this.histMonth = next > this.histThisMonth() ? this.histThisMonth() : next;
+      this.loadHistory(true);
+    },
+
+    histScheduleNames() {
+      const groups = (this.aiReportConfig && this.aiReportConfig.groups) || [];
+      return [...new Set(groups.flatMap((g) => g.schedules.map((s) => s.name)))].sort();
+    },
+
+    histStatusLabel(status) {
+      return { done: "Sent", skipped: "Skipped", failed: "Failed", retry: "Retrying", processing: "Generating" }[status] || status;
+    },
+
+    histStatusClass(status) {
+      return { done: "hs-done", skipped: "hs-no_text", failed: "hs-failed", retry: "hs-retry", processing: "hs-processing" }[status] || "";
+    },
+
+    // "Tue 01 Dec 21:00 – Wed 02 Dec 07:00", in the reports timezone; the end drops its date
+    // when it falls on the same day.
+    fmtWindow(start, end) {
+      const tz = (this.aiReportConfig && this.aiReportConfig.timezone) || undefined;
+      const day = (d) => new Date(d).toLocaleDateString([], { timeZone: tz, weekday: "short", day: "2-digit", month: "short" });
+      const time = (d) => new Date(d).toLocaleTimeString([], { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      return `${day(start)} ${time(start)} – ${day(end) === day(start) ? "" : day(end) + " "}${time(end)}`;
+    },
+
+    // Report text is Telegram HTML (the LLM's own text escaped server-side, plus a <b>/<i>
+    // header) -- shown the way Telegram would, newlines as line breaks.
+    reportHtml(text) {
+      return (text || "").replace(/\n/g, "<br>");
     },
 
     // ---- Hourly digests ----
@@ -281,8 +418,10 @@ function adminApp() {
       this.hourlyLoading = true;
       this.hourlyError = "";
       try {
-        const params = new URLSearchParams({ hours: String(this.hourlyHours) });
+        const params = new URLSearchParams({ view: this.hourlyView });
+        if (this.hourlyDate) params.set("date", this.hourlyDate);
         if (this.hourlyCamera) params.set("camera", this.hourlyCamera);
+        this.hourlyDetail = null;
         this.hourly = await this._get("/reports/hourly?" + params);
       } catch (e) {
         this.hourlyError = "Failed to load hourly digests: " + e.message;
@@ -303,6 +442,54 @@ function adminApp() {
       { key: "failed", label: "Failed" },
       { key: "off", label: "Not reported" },
     ],
+
+    hourlySetView(view) {
+      // Keep looking at the same moment: the period's own date carries over to the new view.
+      if (this.hourly && this.hourly.date && !this.hourly.is_current) this.hourlyDate = this.hourly.date;
+      this.hourlyView = view;
+      this.loadHourly();
+    },
+
+    hourlyGo(date) {
+      this.hourlyDate = date || "";
+      this.loadHourly();
+    },
+
+    hourlyHasData() {
+      if (!this.hourly) return false;
+      return this.hourly.granularity === "day" ? this.hourly.day_cells.length > 0 : this.hourly.cells.length > 0;
+    },
+
+    // "2026-12-02" -> a Date at local noon (no timezone shift can move it to another day).
+    _parseDay(day) {
+      const [y, m, d] = day.split("-").map(Number);
+      return new Date(y, m - 1, d, 12);
+    },
+
+    // Column headers for the current view: hours (day/week) or days (month).
+    hourlyColumns() {
+      if (!this.hourly) return [];
+      const view = this.hourly.view;
+      if (this.hourly.granularity === "day") {
+        return this.hourly.days.map((day) => {
+          const d = this._parseDay(day);
+          const dow = d.getDay();
+          return {
+            key: day, label: String(d.getDate()), dayStart: dow === 1, weekend: dow === 0 || dow === 6,
+            title: d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }),
+          };
+        });
+      }
+      return this.hourly.hours.map((h) => {
+        const hh = this.hourlyHourLabel(h);
+        const dayStart = hh === "00";
+        let label = "";
+        if (view === "day") label = hh;
+        else if (dayStart) label = new Date(h).toLocaleDateString([], this._tzOpts({ weekday: "short", day: "2-digit" }));
+        return { key: h, label, dayStart: view === "week" && dayStart, weekend: false,
+                 title: this.hourlyDayLabel(h) + " " + hh + ":00" };
+      });
+    },
 
     hourlyStateLabel(state) {
       const s = this.hourlyStates.find((x) => x.key === state);
@@ -326,25 +513,44 @@ function adminApp() {
     },
 
     // One row per camera x object type, one cell per hour (empty when nothing happened).
+    // Cells are keyed by epoch ms (hours) or by the YYYY-MM-DD day (month view), since the API's
+    // and psycopg2's ISO offsets can differ for the same instant.
     hourlyRows() {
       if (!this.hourly) return [];
+      const byDay = this.hourly.granularity === "day";
+      const source = byDay ? this.hourly.day_cells : this.hourly.cells;
+      const cellKey = (c) => (byDay ? c.day : new Date(c.hour_start).getTime());
       const byRow = new Map();
-      for (const c of this.hourly.cells) {
+      for (const c of source) {
         const key = c.camera + "\u0000" + c.object_type;
         if (!byRow.has(key)) byRow.set(key, { camera: c.camera, object_type: c.object_type, cells: new Map() });
-        byRow.get(key).cells.set(new Date(c.hour_start).getTime(), c);
+        byRow.get(key).cells.set(cellKey(c), c);
       }
       const rows = [...byRow.values()].sort((a, b) =>
         a.camera.localeCompare(b.camera) || a.object_type.localeCompare(b.object_type));
+      const columns = this.hourlyColumns();
       return rows.map((r) => ({
         key: r.camera + "·" + r.object_type,
         camera: r.camera,
         object_type: r.object_type,
-        cells: this.hourly.hours.map((h) => r.cells.get(new Date(h).getTime()) || { state: "empty", hour_start: h }),
+        cells: columns.map((col) => {
+          const c = r.cells.get(byDay ? col.key : new Date(col.key).getTime());
+          const base = { key: col.key, dayStart: col.dayStart, weekend: col.weekend };
+          if (!c) return Object.assign(base, byDay ? { state: "empty", day: col.key } : { state: "empty", hour_start: col.key });
+          return Object.assign(base, c, byDay ? { done_hours: (c.states.done || 0) + (c.states.stale || 0) } : {});
+        }),
       }));
     },
 
     hourlyCellTitle(row, cell) {
+      if (cell.day) {
+        const when = this._parseDay(cell.day).toLocaleDateString([], { weekday: "short", day: "2-digit", month: "short" });
+        if (cell.state === "empty") return when + " -- no events";
+        const parts = this.hourlyStates.filter((s) => cell.states[s.key])
+          .map((s) => `${cell.states[s.key]} h ${s.label.toLowerCase()}`);
+        return `${when} · ${row.camera} · ${row.object_type}\n${parts.join(", ")}\n` +
+          `${cell.event_count} events, ${cell.sighting_count} with AI text\nClick to open this day`;
+      }
       const when = this.hourlyDayLabel(cell.hour_start) + " " + this.hourlyHourLabel(cell.hour_start) + ":00";
       if (cell.state === "empty") return when + " -- no events";
       let t = `${when} · ${row.camera} · ${row.object_type}\n${this.hourlyStateLabel(cell.state)}`;
@@ -355,6 +561,12 @@ function adminApp() {
 
     async openHourlyCell(row, cell) {
       if (cell.state === "empty") return;
+      if (cell.day) {
+        // Month view: drill into that day, keeping the same camera filter.
+        this.hourlyDate = cell.day;
+        this.hourlyView = "day";
+        return this.loadHourly();
+      }
       this.hourlyDetail = { row, cell, summary: null, loading: !!cell.summary_id };
       if (!cell.summary_id) return;
       try {
@@ -412,6 +624,17 @@ function adminApp() {
       return group ? group.schedules : [];
     },
 
+    // Switching to "Custom range" pre-fills the last 24 hours, so the pickers start from something
+    // sensible rather than empty.
+    aiReportFrameChanged() {
+      if (this.aiReportFrame !== "custom:") return;
+      const pad = (n) => String(n).padStart(2, "0");
+      const local = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const now = new Date();
+      if (!this.aiReportTo) this.aiReportTo = local(now);
+      if (!this.aiReportFrom) this.aiReportFrom = local(new Date(now.getTime() - 24 * 3600 * 1000));
+    },
+
     async generateAiReport() {
       this.generatingAiReport = true;
       this.aiReportError = "";
@@ -422,7 +645,13 @@ function adminApp() {
           source: this.aiReportSource,
         });
         const [kind, value] = this.aiReportFrame.split(":");
-        if (kind === "s" && this.aiReportSchedules().some((s) => s.name === value)) {
+        if (kind === "custom") {
+          // <input type="datetime-local"> values are the browser's local time with no offset --
+          // Date parses them as local, toISOString sends an unambiguous UTC instant.
+          if (!this.aiReportFrom) throw new Error("Pick a start date/time for the custom range.");
+          params.set("start", new Date(this.aiReportFrom).toISOString());
+          if (this.aiReportTo) params.set("end", new Date(this.aiReportTo).toISOString());
+        } else if (kind === "s" && this.aiReportSchedules().some((s) => s.name === value)) {
           params.set("schedule", value);
         } else {
           params.set("hours", kind === "h" ? value : "24");
@@ -434,7 +663,7 @@ function adminApp() {
         if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
         // The text is Telegram HTML (the LLM's own text already escaped server-side, plus a
         // <b>/<i> header) -- render it the way Telegram would, newlines as line breaks.
-        this.aiReportResult = (d.text || "").replace(/\n/g, "<br>");
+        this.aiReportResult = this.reportHtml(d.text);
         let meta = "Window: " + new Date(d.window_start).toLocaleString() + " – " + new Date(d.window_end).toLocaleString();
         if (d.input_info) meta += " · built from " + d.input_info;
         if (this.aiReportSend) {
@@ -464,19 +693,29 @@ function adminApp() {
     flagEntries() {
       if (!this.overview) return [];
       const f = this.overview.feature_flags;
-      const boolFlag = (label, flag) => ({
-        label, value: (flag.value ? "on" : "off") + this._flagSuffix(flag), ok: flag.value,
-      });
+      // A per-type override is spelled out ("on for car, person") rather than reported as the
+      // global default alone, which would read as "off" for a feature that is actually running.
+      const types = (flag) => (flag.overridden_for || []).join(", ");
+      const boolFlag = (label, flag) => {
+        const ov = types(flag);
+        if (!ov) return { label, short: flag.value ? "on" : "off", ok: !!flag.value, note: "" };
+        return flag.value
+          ? { label, short: "on", ok: true, note: "except " + ov }
+          : { label, short: "on for " + ov, ok: true, note: "off for other types" };
+      };
       const modeFlag = (label, flag) => ({
-        label, value: flag.value + this._flagSuffix(flag), ok: flag.value !== "none",
+        label, short: flag.value, ok: flag.value !== "none",
+        note: types(flag) ? "different for " + types(flag) : "",
       });
       return [
-        boolFlag("AI events stage", f.ai_events_stage_enabled),
-        boolFlag("Store video (events)", f.store_video_events),
-        boolFlag("Store video (alerts)", f.store_video_alerts),
+        boolFlag("AI descriptions", f.ai_events_stage_enabled),
+        boolFlag("Store event videos", f.store_video_events),
+        boolFlag("Store visit videos", f.store_video_alerts),
         boolFlag("Store event images", f.store_event_images),
-        modeFlag("Telegram (events)", f.telegram_events_mode),
-        modeFlag("Telegram (alerts)", f.telegram_alerts_mode),
+        modeFlag("Telegram: events", f.telegram_events_mode),
+        modeFlag("Telegram: visits", f.telegram_alerts_mode),
+        { label: "Scheduled reports", short: this.aiReportConfig && this.aiReportConfig.enabled ? "on" : "off",
+          ok: !!(this.aiReportConfig && this.aiReportConfig.enabled), note: "" },
       ];
     },
 
@@ -491,9 +730,9 @@ function adminApp() {
     },
     frigateAvailableClass() {
       const available = this.overview && this.overview.frigate_health.available;
-      if (available === true) return "flag-on";
-      if (available === false) return "flag-off";
-      return "";
+      if (available === true) return "pill-ok";
+      if (available === false) return "pill-bad";
+      return "pill-muted";
     },
 
     // Note: each flag above already reflects profiles.yaml's real effective `defaults:` value (see
@@ -504,12 +743,134 @@ function adminApp() {
     stageList() {
       if (!this.overview) return [];
       const sc = this.overview.stage_counts;
+      const stage = (table, st, counts, label, desc) => ({ key: table + st, table, stage: st, counts: counts || {}, label, desc });
       return [
-        { table: "raw_events", stage: "crop", counts: sc.raw_events.crop_status },
-        { table: "raw_events", stage: "video", counts: sc.raw_events.video_status },
-        { table: "raw_events", stage: "ai", counts: sc.raw_events.ai_status },
-        { table: "visits", stage: "video", counts: sc.visits.video_status },
+        stage("raw_events", "crop", sc.raw_events.crop_status, "Snapshots", "Fetch each event's snapshot from Frigate"),
+        stage("raw_events", "ai", sc.raw_events.ai_status, "AI descriptions", "Describe each snapshot with the vision model"),
+        stage("raw_events", "video", sc.raw_events.video_status, "Event videos", "Download each event's clip (if enabled)"),
+        stage("visits", "video", sc.visits.video_status, "Visit videos", "Download one clip per visit (if enabled)"),
+        stage("visits", "summary", sc.visits.summary_status, "Visit summaries", "Summarise each visit from its events' descriptions"),
       ];
+    },
+
+    _statusOrder: ["done", "skipped", "new", "processing", "retry", "failed"],
+
+    // Proportional segments for a stage's stacked bar, in a fixed order.
+    stageSegments(counts) {
+      const total = Object.values(counts || {}).reduce((a, b) => a + b, 0);
+      const order = [...this._statusOrder, ...Object.keys(counts || {}).filter((k) => !this._statusOrder.includes(k))];
+      return order.filter((st) => counts && counts[st]).map((st) => ({
+        status: st, count: counts[st], pct: total ? (counts[st] / total) * 100 : 0,
+        // The overview only spells out what needs a look; the bar shows the rest.
+        important: ["new", "processing", "retry", "failed"].includes(st) || (st === "done" && Object.keys(counts).length === 1),
+      }));
+    },
+
+    stageTotal(stage) {
+      return Object.values(stage.counts).reduce((a, b) => a + b, 0);
+    },
+
+    stageSummary(stage) {
+      const total = this.stageTotal(stage);
+      if (!total) return "no work yet";
+      const done = stage.counts.done || 0;
+      return done ? Math.round((done / total) * 100) + "% done" : "all skipped";
+    },
+
+    stageTitle(stage) {
+      return stage.label + "\n" + this.stageSegments(stage.counts).map((s) => `${this.statusWord(s.status)}: ${fmtNum(s.count)}`).join("\n");
+    },
+
+    statusWord(status) {
+      return { done: "done", skipped: "skipped", new: "waiting", processing: "in progress", retry: "retrying", failed: "failed" }[status] || status;
+    },
+
+    // Overview's top strip: one tile per subsystem, levels ok / warn / bad / muted.
+    statusTiles() {
+      if (!this.overview) return [];
+      const tiles = [];
+      const fa = this.overview.frigate_health.available;
+      const cams = Object.keys((this.overview.frigate_health.stats && this.overview.frigate_health.stats.cameras) || {}).length;
+      tiles.push({
+        key: "frigate", title: "Frigate",
+        level: fa === true ? "ok" : fa === false ? "bad" : "muted",
+        value: fa === true ? "Online" : fa === false ? "Offline" : "No heartbeat yet",
+        sub: cams ? cams + " camera" + (cams === 1 ? "" : "s") + " reporting" : "waiting for frigate/stats",
+      });
+      const stages = this.stageList();
+      const failed = stages.reduce((n, st) => n + (st.counts.failed || 0), 0);
+      const waiting = stages.reduce((n, st) => n + (st.counts.new || 0) + (st.counts.retry || 0) + (st.counts.processing || 0), 0);
+      tiles.push({
+        key: "queue", title: "Processing", tab: "queue",
+        level: failed ? "bad" : waiting > 500 ? "warn" : "ok",
+        value: failed ? fmtNum(failed) + " failed" : "Healthy",
+        sub: fmtNum(waiting) + " waiting or in progress",
+      });
+      const e = this.overview.embeddings;
+      const total = e.sightings_total + e.visit_summaries_total;
+      const missing = e.sightings_missing + e.visit_summaries_missing;
+      const badIndex = this.overview.vector_index.indexes.some((i) => !i.indisvalid);
+      tiles.push({
+        key: "search", title: "Search index", tab: "queue",
+        level: badIndex ? "bad" : missing > 0 ? "warn" : "ok",
+        value: badIndex ? "Index invalid" : total ? Math.floor(((total - missing) / total) * 100) + "% embedded" : "Empty",
+        sub: missing ? fmtNum(missing) + " descriptions not searchable yet" : "all descriptions searchable",
+      });
+      const h = this.hourly;
+      const rc = this.aiReportConfig;
+      tiles.push({
+        key: "reports", title: "Reports", tab: "reports",
+        level: !rc || !rc.enabled ? "muted" : h && h.totals && h.totals.failed ? "warn" : "ok",
+        value: !rc ? "…" : rc.enabled ? "Scheduled" : "Off",
+        sub: rc && rc.enabled ? this._nextSendText() : "reports: enabled is false",
+      });
+      const disk = this.diskUsage
+        ? this.diskUsage.video_storage.bytes + this.diskUsage.video_storage_alerts.bytes + this.diskUsage.event_images_storage.bytes
+        : null;
+      tiles.push({
+        key: "storage", title: "Storage", level: "ok",
+        value: fmtBytes(this.overview.db_size.database_bytes + (disk || 0)),
+        sub: "database " + fmtBytes(this.overview.db_size.database_bytes) + (disk === null ? "" : " · files " + fmtBytes(disk)),
+      });
+      return tiles;
+    },
+
+    _nextSendText() {
+      const all = ((this.aiReportConfig && this.aiReportConfig.groups) || []).flatMap((g) => g.schedules);
+      if (!all.length) return "no schedules configured";
+      const next = all.map((s) => new Date(s.next_send_at)).sort((a, b) => a - b)[0];
+      return "next send " + next.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    },
+
+    kpis() {
+      if (!this.overview) return [];
+      const rc = this.overview.row_counts;
+      const oldest = this.overview.retention.oldest_available_start_ts;
+      const days = oldest ? Math.max(1, Math.round((Date.now() - new Date(oldest)) / 86400000)) : null;
+      return [
+        { label: "events", value: fmtNum(rc.raw_events) },
+        { label: "visits", value: fmtNum(rc.visits) },
+        { label: "AI descriptions", value: fmtNum(rc.sightings) },
+        { label: "visit summaries", value: fmtNum(rc.visit_summaries) },
+        { label: "events / day (avg)", value: days ? fmtNum(Math.round(rc.raw_events / days)) : "—" },
+        { label: "days of history", value: days ? fmtNum(days) : "—" },
+      ];
+    },
+
+    embeddingCoverage() {
+      if (!this.overview) return [];
+      const e = this.overview.embeddings;
+      const row = (label, total, missing) => ({ label, total, done: total - missing, pct: total ? ((total - missing) / total) * 100 : 0 });
+      return [
+        row("AI descriptions", e.sightings_total, e.sightings_missing),
+        row("Visit summaries", e.visit_summaries_total, e.visit_summaries_missing),
+      ];
+    },
+
+    // Share of the largest value in a list, for the small inline bars.
+    sharePct(value, rows, field) {
+      const max = Math.max(0, ...rows.map((r) => r[field] || 0));
+      return max ? Math.round(((value || 0) / max) * 100) : 0;
     },
 
     // Combines row_counts_by_object_type/db_size_by_object_type (from /admin/overview) and

@@ -25,7 +25,7 @@ like every per-type setting), defaulting to config.REPORT_HOURLY_DEFAULT_PROMPT.
 is the reports: block's (provider/chat_path/model), with its own smaller `hourly_max_tokens`.
 """
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import config
 import db
@@ -172,8 +172,94 @@ def run_once(profile: dict | None, now: datetime | None = None) -> int:
     return processed
 
 
-def coverage(profile: dict | None, hours: float, camera: str | None = None,
-             now: datetime | None = None) -> dict:
+VIEWS = ("day", "week", "month")
+
+# A month-view day cell is coloured by its overall progress -- still being worked on, else ready,
+# else whatever is left; failed/retrying hours are flagged separately (`has_failed`) rather than
+# turning a day with 20 good hours red.
+_DAY_STATE_PRIORITY = ("processing", "stale", "pending", "collecting", "done", "retry", "failed",
+                       "no_text", "off")
+
+
+def _local_midnight(d: date, tz) -> datetime:
+    return datetime(d.year, d.month, d.day, tzinfo=tz)
+
+
+def period_window(profile: dict | None, view: str, anchor: date | None = None,
+                  now: datetime | None = None) -> dict:
+    """The calendar day / Monday-start week / month containing `anchor` (default: today), in the
+    reports timezone -- plus the anchors of the periods before and after it, for paging."""
+    if view not in VIEWS:
+        raise ValueError(f"view must be one of {', '.join(VIEWS)}")
+    tz = scheduled_reports.report_timezone(profile)
+    today = (now or datetime.now(timezone.utc)).astimezone(tz).date()
+    anchor = anchor or today
+    if view == "day":
+        first, after = anchor, anchor + timedelta(days=1)
+        prev_anchor, label = anchor - timedelta(days=1), anchor.strftime("%a %d %b %Y")
+    elif view == "week":
+        first = anchor - timedelta(days=anchor.weekday())
+        after = first + timedelta(days=7)
+        prev_anchor = first - timedelta(days=7)
+        last = after - timedelta(days=1)
+        label = f"{first:%d %b} – {last:%d %b %Y}"
+    else:
+        first = anchor.replace(day=1)
+        after = (first + timedelta(days=32)).replace(day=1)
+        prev_anchor = (first - timedelta(days=1)).replace(day=1)
+        label = first.strftime("%B %Y")
+    return {
+        "view": view, "label": label, "date": anchor.isoformat(),
+        "first_day": first, "after_day": after,
+        "since": _local_midnight(first, tz), "until": _local_midnight(after, tz),
+        "prev": prev_anchor.isoformat(),
+        "next": after.isoformat() if after <= today else None,
+        "is_current": first <= today < after,
+        "today": today.isoformat(),
+    }
+
+
+def period_coverage(profile: dict | None, view: str, anchor: date | None = None,
+                    camera: str | None = None, now: datetime | None = None) -> dict:
+    """coverage() for one calendar period. Day and week views keep one cell per hour; the month
+    view rolls hours up into one cell per (camera, type, local day) so a month is ~31 columns --
+    and any month back to the retention limit can be paged to."""
+    win = period_window(profile, view, anchor, now)
+    result = coverage(profile, None, camera, now, since=win["since"], until=win["until"])
+    result.update({k: win[k] for k in ("view", "label", "date", "prev", "next", "is_current", "today")})
+    result["granularity"] = "hour"
+    if view == "month":
+        result.update(_roll_up_days(result, win, scheduled_reports.report_timezone(profile)))
+    return result
+
+
+def _roll_up_days(result: dict, win: dict, tz) -> dict:
+    days = []
+    d = win["first_day"]
+    while d < win["after_day"]:
+        days.append(d.isoformat())
+        d += timedelta(days=1)
+    buckets: dict[tuple, dict] = {}
+    for c in result["cells"]:
+        day = c["hour_start"].astimezone(tz).date().isoformat()
+        b = buckets.setdefault((c["camera"], c["object_type"], day), {
+            "camera": c["camera"], "object_type": c["object_type"], "day": day,
+            "event_count": 0, "sighting_count": 0, "pending_ai": 0, "hours": 0, "states": {},
+        })
+        b["event_count"] += c["event_count"] or 0
+        b["sighting_count"] += c["sighting_count"] or 0
+        b["pending_ai"] += c["pending_ai"] or 0
+        b["hours"] += 1
+        b["states"][c["state"]] = b["states"].get(c["state"], 0) + 1
+    for b in buckets.values():
+        b["state"] = next((s for s in _DAY_STATE_PRIORITY if s in b["states"]), "done")
+        b["has_failed"] = bool(b["states"].get("failed") or b["states"].get("retry"))
+    return {"granularity": "day", "days": days, "day_cells": list(buckets.values()), "cells": []}
+
+
+def coverage(profile: dict | None, hours: float | None, camera: str | None = None,
+             now: datetime | None = None, since: datetime | None = None,
+             until: datetime | None = None) -> dict:
     """What the database holds, for the admin page's grid: one cell per camera x type x hour that
     had events or has a digest, each with a display state:
       done      -- digest ready
@@ -187,8 +273,12 @@ def coverage(profile: dict | None, hours: float, camera: str | None = None,
     rcfg = scheduled_reports.reports_config(profile)
     now = now or datetime.now(timezone.utc)
     tz = scheduled_reports.report_timezone(profile)
-    until = _floor_hour(now) + timedelta(hours=1)
-    since = until - timedelta(hours=float(hours))
+    if since is None:
+        until = _floor_hour(now) + timedelta(hours=1)
+        since = until - timedelta(hours=float(hours))
+    else:
+        since = _floor_hour(since)
+        until = _floor_hour(until) if until is not None else _floor_hour(now) + timedelta(hours=1)
     closed_before = _floor_hour(now - timedelta(minutes=float(setting(rcfg, "hourly_settle_minutes"))))
     include, exclude = reported_type_filter(profile)
     rows = db.get_hourly_coverage(since, until, camera, ai_types(profile))

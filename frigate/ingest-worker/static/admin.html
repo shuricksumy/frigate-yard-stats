@@ -32,39 +32,309 @@
     </header>
 
     <p class="status-line" x-show="loadError" x-text="loadError" style="color:#ff6b6b"></p>
-    <p class="status-line" x-show="lastRefreshed">Last refreshed: <span x-text="lastRefreshed"></span> &middot; <button class="link-button" @click="refreshAll()">Refresh now</button></p>
+    <nav class="admin-tabs" role="tablist">
+      <template x-for="t in tabs" :key="t.key">
+        <button role="tab" class="admin-tab" :class="{ active: tab === t.key }" :aria-selected="tab === t.key"
+                @click="setTab(t.key)">
+          <span x-text="t.label"></span>
+          <span class="tab-badge" x-show="tabBadge(t.key)" x-text="tabBadge(t.key)"></span>
+        </button>
+      </template>
+      <span class="admin-tabs-spacer"></span>
+      <span class="status-line" x-show="lastRefreshed">Updated <span x-text="lastRefreshed"></span></span>
+      <button class="link-button" @click="refreshAll()">Refresh</button>
+    </nav>
 
-    <!-- ============ Health / feature flags ============ -->
+    <!-- ================= OVERVIEW: read-only -- every action lives on Queue / Maintenance ================= -->
+    <div x-show="tab === 'overview'" class="admin-grid">
+
+    <!-- Status at a glance: one tile per subsystem, coloured by health. -->
+    <section class="status-strip wide" x-show="overview">
+      <template x-for="t in statusTiles()" :key="t.key">
+        <button class="status-tile" :class="'st-' + t.level" @click="t.tab && setTab(t.tab)" :disabled="!t.tab"
+                :title="t.tab ? 'Open the ' + t.tab + ' tab' : ''">
+          <span class="status-dot"></span>
+          <span class="status-body">
+            <span class="status-title" x-text="t.title"></span>
+            <span class="status-value" x-text="t.value"></span>
+            <span class="status-sub" x-text="t.sub"></span>
+          </span>
+        </button>
+      </template>
+    </section>
+
+    <!-- Data volume -->
+    <section class="admin-card wide" x-show="overview">
+      <div class="kpi-row">
+        <template x-for="k in kpis()" :key="k.label">
+          <div class="kpi">
+            <span class="kpi-value" x-text="k.value"></span>
+            <span class="kpi-label" x-text="k.label"></span>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- Pipeline: where every row is in each processing stage -->
+    <section class="admin-card wide" x-show="overview">
+      <div class="card-head">
+        <h2>Pipeline</h2>
+        <button class="link-button" @click="setTab('queue')">Manage queues &rsaquo;</button>
+      </div>
+      <template x-for="stage in stageList()" :key="stage.key">
+        <div class="pipe-row">
+          <span class="pipe-name" x-text="stage.label"></span>
+          <div class="stack-bar" :title="stageTitle(stage)">
+            <template x-for="seg in stageSegments(stage.counts)" :key="seg.status">
+              <span class="seg-part" :class="'sp-' + seg.status" :style="'width:' + seg.pct + '%'"></span>
+            </template>
+          </div>
+          <span class="pipe-counts">
+            <template x-for="seg in stageSegments(stage.counts)" :key="seg.status">
+              <span class="pipe-count" :class="'pc-' + seg.status" x-show="seg.important" x-text="fmtNum(seg.count) + ' ' + statusWord(seg.status)"></span>
+            </template>
+            <span class="pipe-count" x-show="!stageSegments(stage.counts).some((s) => s.important)" x-text="stageSummary(stage)"></span>
+          </span>
+        </div>
+      </template>
+      <div class="pipe-legend">
+        <template x-for="s in ['done', 'skipped', 'new', 'processing', 'retry', 'failed']" :key="s">
+          <span><i class="seg-part" :class="'sp-' + s"></i><span x-text="statusWord(s)"></span></span>
+        </template>
+      </div>
+    </section>
+
+    <!-- What's switched on -->
+    <section class="admin-card" x-show="overview">
+      <h2>Features</h2>
+      <ul class="feature-list">
+        <template x-for="f in flagEntries()" :key="f.label">
+          <li>
+            <span class="feature-dot" :class="f.ok ? 'on' : 'off'"></span>
+            <span class="feature-name" x-text="f.label"></span>
+            <span class="feature-value" :class="f.ok ? 'ok-text' : ''" x-text="f.short"></span>
+            <span class="feature-note" x-show="f.note" x-text="f.note"></span>
+          </li>
+        </template>
+      </ul>
+      <p class="card-foot">Effective values from profiles.yaml (<code>defaults:</code>, per-type overrides noted).</p>
+    </section>
+
+    <!-- Frigate -->
+    <section class="admin-card" x-show="overview">
+      <div class="card-head">
+        <h2>Frigate</h2>
+        <span class="pill" :class="frigateAvailableClass()" x-text="frigateAvailableText()"></span>
+      </div>
+      <template x-if="overview && overview.frigate_health.stats">
+        <div>
+          <table class="admin-table compact">
+            <thead><tr><th>Camera</th><th class="num">Camera FPS</th><th class="num">Detect FPS</th><th class="num">Detection</th></tr></thead>
+            <tbody>
+              <template x-for="[name, cam] in Object.entries(overview.frigate_health.stats.cameras || {})" :key="name">
+                <tr>
+                  <td x-text="name"></td>
+                  <td class="num" x-text="cam.camera_fps"></td>
+                  <td class="num" x-text="cam.detection_fps"></td>
+                  <td class="num"><span :class="cam.detection_enabled ? 'ok-text' : 'bad-text'" x-text="cam.detection_enabled ? 'on' : 'off'"></span></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <div class="mini-stats">
+            <template x-for="[name, d] in Object.entries(overview.frigate_health.stats.detectors || {})" :key="name">
+              <span><b x-text="d.inference_speed + ' ms'"></b> <span x-text="name + ' inference'"></span></span>
+            </template>
+            <span><b x-text="overview.frigate_health.stats.cpu_percent + '%'"></b> CPU</span>
+            <span><b x-text="overview.frigate_health.stats.mem_percent + '%'"></b> memory</span>
+            <template x-for="[name, g] in Object.entries(overview.frigate_health.stats.gpu_usages || {})" :key="name">
+              <span><b x-text="g.gpu"></b> <span x-text="name + ' GPU'"></span></span>
+            </template>
+          </div>
+        </div>
+      </template>
+      <p class="status-line" x-show="overview && !overview.frigate_health.stats">
+        No stats received yet -- they arrive over MQTT (frigate/stats) every stats interval.
+      </p>
+    </section>
+
+    <!-- Breakdown by object type and by camera -->
+    <section class="admin-card" x-show="overview">
+      <h2>By object type</h2>
+      <table class="admin-table compact">
+        <thead><tr><th>Type</th><th class="num">Events</th><th class="num">AI descriptions</th><th class="num">Database</th><th class="num">Files</th></tr></thead>
+        <tbody>
+          <template x-for="row in objectTypeRows()" :key="row.type">
+            <tr>
+              <td x-text="row.type"></td>
+              <td class="num">
+                <span x-text="fmtNum(row.events)"></span>
+                <span class="share-bar"><i :style="'width:' + sharePct(row.events, objectTypeRows(), 'events') + '%'"></i></span>
+              </td>
+              <td class="num" x-text="fmtNum(row.sightings)"></td>
+              <td class="num" x-text="fmtBytes(row.dbBytes)" title="Approximate row data (sampled)"></td>
+              <td class="num" x-text="diskUsage ? fmtBytes((row.videoBytes || 0) + (row.eventImageBytes || 0)) : '…'" title="Stored videos + event images on disk"></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="admin-card" x-show="overview">
+      <h2>By camera</h2>
+      <table class="admin-table compact">
+        <thead><tr><th>Camera</th><th class="num">Events</th><th class="num">AI descriptions</th><th class="num">Files</th></tr></thead>
+        <tbody>
+          <template x-for="row in cameraRows()" :key="row.camera">
+            <tr>
+              <td x-text="row.camera"></td>
+              <td class="num">
+                <span x-text="fmtNum(row.events)"></span>
+                <span class="share-bar"><i :style="'width:' + sharePct(row.events, cameraRows(), 'events') + '%'"></i></span>
+              </td>
+              <td class="num" x-text="fmtNum(row.sightings)"></td>
+              <td class="num" x-text="diskUsage ? fmtBytes((row.videoBytes || 0) + (row.eventImageBytes || 0)) : '…'" title="Stored videos + event images on disk"></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- Storage -->
+    <section class="admin-card wide" x-show="overview">
+      <h2>Storage</h2>
+      <div class="storage-grid">
+        <div>
+          <div class="kpi-row small">
+            <div class="kpi"><span class="kpi-value" x-text="fmtBytes(overview && overview.db_size.database_bytes)"></span><span class="kpi-label">database</span></div>
+            <div class="kpi"><span class="kpi-value" x-text="diskUsage ? fmtBytes(diskUsage.video_storage.bytes) : '…'"></span><span class="kpi-label" x-text="'event videos' + (diskUsage ? ' · ' + fmtNum(diskUsage.video_storage.file_count) + ' files' : '')"></span></div>
+            <div class="kpi"><span class="kpi-value" x-text="diskUsage ? fmtBytes(diskUsage.video_storage_alerts.bytes) : '…'"></span><span class="kpi-label" x-text="'visit videos' + (diskUsage ? ' · ' + fmtNum(diskUsage.video_storage_alerts.file_count) + ' files' : '')"></span></div>
+            <div class="kpi"><span class="kpi-value" x-text="diskUsage ? fmtBytes(diskUsage.event_images_storage.bytes) : '…'"></span><span class="kpi-label" x-text="'event images' + (diskUsage ? ' · ' + fmtNum(diskUsage.event_images_storage.file_count) + ' files' : '')"></span></div>
+          </div>
+          <p class="card-foot" x-show="overview">
+            Retention <span x-text="overview && overview.retention.retention_months"></span> months
+            &middot; oldest event <span x-text="overview && overview.retention.oldest_available_start_ts ? new Date(overview.retention.oldest_available_start_ts).toLocaleDateString() : 'n/a'"></span>
+          </p>
+        </div>
+        <div>
+          <template x-for="t in (overview ? overview.db_size.tables : [])" :key="t.table">
+            <div class="size-row">
+              <span class="size-name" x-text="t.table"></span>
+              <span class="share-bar wide-bar"><i :style="'width:' + sharePct(t.bytes, overview.db_size.tables, 'bytes') + '%'"></i></span>
+              <span class="size-value" x-text="fmtBytes(t.bytes)"></span>
+            </div>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    </div>
+
+    <!-- ================= QUEUE: re-run or give up on stuck work ================= -->
+    <div x-show="tab === 'queue'">
+
     <section class="admin-card">
-      <h2>Health</h2>
-      <div class="admin-flags" x-show="overview">
-        <template x-for="flag in flagEntries()" :key="flag.label">
-          <span class="flag" :class="flag.ok ? 'flag-on' : 'flag-off'" x-text="flag.label + ': ' + flag.value"></span>
+      <h2>Processing queues</h2>
+      <p class="status-line">
+        Each stage moves rows new &rarr; processing &rarr; done (or skipped). A row that keeps failing
+        stops at <b>failed</b> after its attempt limit. <b>Requeue</b> gives every failed row a fresh
+        set of attempts; <b>Give up</b> marks failures older than 7 days as skipped, so permanent
+        failures (media Frigate no longer has) stop counting as failed. Nothing is deleted.
+      </p>
+      <template x-for="stage in stageList()" :key="stage.key">
+        <div class="queue-item">
+          <div class="queue-item-head">
+            <span class="pipe-name" x-text="stage.label"></span>
+            <span class="status-line queue-desc" x-text="stage.desc"></span>
+          </div>
+          <div class="pipe-row">
+            <div class="stack-bar" :title="stageTitle(stage)">
+              <template x-for="seg in stageSegments(stage.counts)" :key="seg.status">
+                <span class="seg-part" :class="'sp-' + seg.status" :style="'width:' + seg.pct + '%'"></span>
+              </template>
+            </div>
+            <span class="pipe-counts">
+              <template x-for="seg in stageSegments(stage.counts)" :key="seg.status">
+                <span class="pipe-count" :class="'pc-' + seg.status" x-text="fmtNum(seg.count) + ' ' + statusWord(seg.status)"></span>
+              </template>
+            </span>
+          </div>
+          <div class="queue-actions">
+            <span class="status-line inline" x-show="!stageTotal(stage)">Nothing here yet -- this stage is off or hasn't received work.</span>
+            <span class="ok-text" x-show="stageTotal(stage) && !(stage.counts.failed || 0)">No failures</span>
+            <template x-if="(stage.counts.failed || 0) > 0">
+              <span class="queue-actions">
+                <button @click="requeueFailed(stage.table, stage.stage)" :disabled="requeuing === stage.key">
+                  Requeue <span x-text="fmtNum(stage.counts.failed)"></span> failed
+                </button>
+                <button class="btn-secondary" @click="skipFailedOlderThan(stage.table, stage.stage, 7)" :disabled="skippingFailed === stage.key"
+                        title="Mark rows that have been failed for 7+ days as skipped -- never retried again, row kept">
+                  Give up on failures older than 7 days
+                </button>
+              </span>
+            </template>
+            <span class="status-line inline" x-show="requeueResult[stage.key]" x-text="requeueResult[stage.key]"></span>
+            <span class="status-line inline" x-show="skipFailedResult[stage.key]" x-text="skipFailedResult[stage.key]"></span>
+          </div>
+        </div>
+      </template>
+      <p class="card-foot">Hourly digests and scheduled reports have their own status on the <a href="#reports" @click.prevent="setTab('reports')">Reports</a> tab.</p>
+    </section>
+
+    <section class="admin-card" x-show="overview">
+      <h2>Search index</h2>
+      <p class="status-line">Semantic search needs an embedding per AI description. Backfill embeds the ones that are missing (e.g. after the embedding backend was down); reindex rebuilds the vector indexes.</p>
+      <template x-for="c in embeddingCoverage()" :key="c.label">
+        <div class="pipe-row">
+          <span class="pipe-name" x-text="c.label"></span>
+          <div class="stack-bar"><span class="seg-part sp-done" :style="'width:' + c.pct + '%'"></span><span class="seg-part sp-new" :style="'width:' + (c.total ? 100 - c.pct : 0) + '%'"></span></div>
+          <span class="pipe-counts"><span class="pipe-count" x-text="fmtNum(c.done) + ' / ' + fmtNum(c.total) + ' embedded'"></span></span>
+        </div>
+      </template>
+      <div class="mini-stats" x-show="overview">
+        <span><b x-text="'pgvector ' + (overview && overview.vector_index.extension_version)"></b></span>
+        <span><b x-text="overview && overview.vector_index.embedding_dimensions"></b> dimensions</span>
+        <template x-for="idx in (overview ? overview.vector_index.indexes : [])" :key="idx.index">
+          <span :class="idx.indisvalid ? 'ok-text' : 'bad-text'" x-text="idx.index.split('.').pop() + (idx.indisvalid ? ' ✓' : ' INVALID')"></span>
         </template>
       </div>
       <div class="admin-row">
-        <span class="row-label">Embedding backend</span>
-        <div class="row-badges">
-          <span :class="!embedCheck ? '' : (embedCheck.ok ? 'ok-text' : 'bad-text')"
-                x-text="!embedCheck ? 'Not checked yet' : (embedCheck.ok ? 'OK -- ' + embedCheck.dimensions + ' dims' : 'FAILED -- ' + embedCheck.detail)"></span>
-        </div>
-        <div class="row-actions">
-          <button @click="checkEmbeddingBackend()" :disabled="checkingEmbed">Check now</button>
-        </div>
+        <button @click="backfillEmbeddings()" :disabled="backfilling">Backfill missing embeddings</button>
+        <button class="btn-secondary" @click="reindexVector()" :disabled="reindexing">Rebuild vector indexes</button>
+        <span class="status-line inline" x-show="backfillResult" x-text="backfillResult"></span>
+        <span class="status-line inline" x-show="reindexResult" x-text="reindexResult"></span>
       </div>
-      <div class="admin-row">
-        <span class="row-label">profiles.yaml</span>
-        <div class="row-badges">
-          <span :class="!profileCheck ? '' : (profileCheck.ok ? 'ok-text' : 'bad-text')"
+    </section>
+
+    </div>
+
+    <div x-show="tab === 'maintenance'">
+    <!-- ============ System checks ============ -->
+    <section class="admin-card">
+      <h2>System checks</h2>
+      <div class="check-row">
+        <div>
+          <span class="pipe-name">Embedding backend</span>
+          <span class="status-line inline">Sends one test embedding and checks the vector size.</span>
+        </div>
+        <span :class="!embedCheck ? 'status-line inline' : (embedCheck.ok ? 'ok-text' : 'bad-text')"
+              x-text="!embedCheck ? 'Not checked yet' : (embedCheck.ok ? 'OK · ' + embedCheck.dimensions + ' dims' : 'FAILED · ' + embedCheck.detail)"></span>
+        <button @click="checkEmbeddingBackend()" :disabled="checkingEmbed">Check now</button>
+      </div>
+      <div class="check-row">
+        <div>
+          <span class="pipe-name">profiles.yaml</span>
+          <span class="status-line inline">Re-reads the file on disk, so an edit can be checked before a restart.</span>
+        </div>
+        <span>
+          <span :class="!profileCheck ? 'status-line inline' : (profileCheck.ok ? 'ok-text' : 'bad-text')"
                 x-text="!profileCheck ? 'Not checked yet' : (profileCheck.ok
-                  ? 'Valid' + (profileCheck.warnings.length ? ' -- ' + profileCheck.warnings.length + ' warning(s)' : '')
-                  : 'INVALID -- ' + profileCheck.errors.length + ' error(s)')"></span>
-          <span class="flag flag-off" x-show="profileCheck && profileCheck.restart_needed"
+                  ? 'Valid' + (profileCheck.warnings.length ? ' · ' + profileCheck.warnings.length + ' warning(s)' : '')
+                  : 'INVALID · ' + profileCheck.errors.length + ' error(s)')"></span>
+          <span class="pill" x-show="profileCheck && profileCheck.restart_needed"
                 title="The file on disk differs from what the running service loaded -- restart the container to apply it">changed on disk -- restart to apply</span>
-        </div>
-        <div class="row-actions">
-          <button @click="validateProfile()" :disabled="validatingProfile">Validate</button>
-        </div>
+        </span>
+        <button @click="validateProfile()" :disabled="validatingProfile">Validate</button>
       </div>
       <div x-show="profileCheck && (profileCheck.errors.length || profileCheck.warnings.length)">
         <template x-for="(issue, i) in (profileCheck ? profileCheck.errors : [])" :key="'e' + i">
@@ -74,203 +344,6 @@
           <pre class="profile-issue" x-text="'WARNING  ' + profileIssueText(issue)"></pre>
         </template>
       </div>
-      <div class="admin-row" x-show="overview">
-        <span class="row-label">Vector index</span>
-        <div class="row-badges">
-          <span class="flag flag-on" x-text="'pgvector ' + (overview && overview.vector_index.extension_version)"></span>
-          <span class="flag flag-on" x-text="(overview && overview.vector_index.embedding_dimensions) + ' dims expected'"></span>
-          <template x-for="idx in (overview ? overview.vector_index.indexes : [])" :key="idx.index">
-            <span class="flag" :class="idx.indisvalid ? 'flag-on' : 'flag-off'" x-text="idx.index.split('.').pop() + ': ' + (idx.indisvalid ? 'valid' : 'INVALID')"></span>
-          </template>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ Frigate health ============ -->
-    <section class="admin-card" x-show="overview">
-      <h2>Frigate health</h2>
-      <p class="status-line">
-        Live current-state from Frigate's own MQTT heartbeat (frigate/stats + frigate/available) --
-        not stored in Postgres, just whatever ingest-worker last received. Blank until the next
-        stats tick after a restart.
-      </p>
-      <div class="admin-row">
-        <span class="row-label">Frigate connection</span>
-        <div class="row-badges">
-          <span class="flag" :class="frigateAvailableClass()" x-text="frigateAvailableText()"></span>
-        </div>
-      </div>
-      <table class="admin-table" x-show="overview && overview.frigate_health.stats">
-        <thead><tr><th>Camera</th><th class="num">Camera FPS</th><th class="num">Detection FPS</th><th>Detection</th></tr></thead>
-        <tbody>
-          <template x-for="[name, cam] in Object.entries((overview && overview.frigate_health.stats && overview.frigate_health.stats.cameras) || {})" :key="name">
-            <tr>
-              <td x-text="name"></td>
-              <td class="num" x-text="cam.camera_fps"></td>
-              <td class="num" x-text="cam.detection_fps"></td>
-              <td x-text="cam.detection_enabled ? 'on' : 'off'"></td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-      <div class="admin-row" x-show="overview && overview.frigate_health.stats">
-        <span class="row-label">Detectors</span>
-        <div class="row-badges">
-          <template x-for="[name, d] in Object.entries((overview && overview.frigate_health.stats && overview.frigate_health.stats.detectors) || {})" :key="name">
-            <span class="flag flag-on" x-text="name + ': ' + d.inference_speed + 'ms'"></span>
-          </template>
-        </div>
-      </div>
-      <div class="admin-row" x-show="overview && overview.frigate_health.stats">
-        <span class="row-label">Frigate process</span>
-        <div class="row-badges">
-          <span class="flag flag-on" x-text="'CPU: ' + (overview && overview.frigate_health.stats.cpu_percent) + '%'"></span>
-          <span class="flag flag-on" x-text="'Mem: ' + (overview && overview.frigate_health.stats.mem_percent) + '%'"></span>
-          <template x-for="[name, g] in Object.entries((overview && overview.frigate_health.stats && overview.frigate_health.stats.gpu_usages) || {})" :key="name">
-            <span class="flag flag-on" x-text="name + ' -- gpu: ' + g.gpu + ', mem: ' + g.mem"></span>
-          </template>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ Counts ============ -->
-    <section class="admin-card" x-show="overview">
-      <h2>Counts</h2>
-      <div class="stat-grid">
-        <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.raw_events)"></span><span class="stat-label">events</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.visits)"></span><span class="stat-label">visits (alerts)</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.sightings)"></span><span class="stat-label">sightings (events)</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtNum(overview && overview.row_counts.visit_summaries)"></span><span class="stat-label">visit summaries</span></div>
-      </div>
-      <p class="status-line" x-show="overview">
-        Retention: <span x-text="overview && overview.retention.retention_months"></span> months
-        &middot; oldest surviving event:
-        <span x-text="overview && overview.retention.oldest_available_start_ts ? new Date(overview.retention.oldest_available_start_ts).toLocaleString() : 'n/a'"></span>
-      </p>
-    </section>
-
-    <!-- ============ By object type ============ -->
-    <section class="admin-card" x-show="overview">
-      <h2>By object type</h2>
-      <p class="status-line">
-        Row counts are exact Postgres counts; "DB bytes" is an approximate row-data sum
-        (pg_column_size across raw_events/sightings for that type -- doesn't
-        include index/TOAST/per-row overhead, see /admin/overview); "Video bytes" is a real
-        filesystem walk of stored clips whose filename starts with that type.
-      </p>
-      <table class="admin-table">
-        <thead><tr><th>Type</th><th class="num">Events</th><th class="num">Sightings</th><th class="num">DB bytes (approx.)</th><th class="num">Video bytes</th><th class="num">Event image bytes</th></tr></thead>
-        <tbody>
-          <template x-for="row in objectTypeRows()" :key="row.type">
-            <tr>
-              <td x-text="row.type"></td>
-              <td class="num" x-text="fmtNum(row.events)"></td>
-              <td class="num" x-text="fmtNum(row.sightings)"></td>
-              <td class="num" x-text="fmtBytes(row.dbBytes)"></td>
-              <td class="num" x-text="diskUsage ? fmtBytes(row.videoBytes) : '...'"></td>
-              <td class="num" x-text="diskUsage ? fmtBytes(row.eventImageBytes) : '...'"></td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </section>
-
-    <!-- ============ By camera ============ -->
-    <section class="admin-card" x-show="overview">
-      <h2>By camera</h2>
-      <p class="status-line">
-        Row counts are exact Postgres counts; "Video bytes"/"Event image bytes" are a real
-        filesystem walk of each camera's own top-level storage directory (video.py/event_images.py
-        write files under camera/YYYY/MM/DD/...) -- files stored before that layout existed bucket
-        under a year directory instead, so they won't show up under a real camera name here.
-      </p>
-      <table class="admin-table">
-        <thead><tr><th>Camera</th><th class="num">Events</th><th class="num">Sightings</th><th class="num">Video bytes</th><th class="num">Event image bytes</th></tr></thead>
-        <tbody>
-          <template x-for="row in cameraRows()" :key="row.camera">
-            <tr>
-              <td x-text="row.camera"></td>
-              <td class="num" x-text="fmtNum(row.events)"></td>
-              <td class="num" x-text="fmtNum(row.sightings)"></td>
-              <td class="num" x-text="diskUsage ? fmtBytes(row.videoBytes) : '...'"></td>
-              <td class="num" x-text="diskUsage ? fmtBytes(row.eventImageBytes) : '...'"></td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </section>
-
-    <!-- ============ Embedding coverage ============ -->
-    <section class="admin-card" x-show="overview">
-      <h2>Semantic search coverage</h2>
-      <div class="admin-row" x-show="overview">
-        <div>
-          Event sightings: <strong x-text="overview && (overview.embeddings.sightings_total - overview.embeddings.sightings_missing)"></strong>
-          / <span x-text="overview && overview.embeddings.sightings_total"></span> embedded
-        </div>
-        <div>
-          Visit summaries: <strong x-text="overview && (overview.embeddings.visit_summaries_total - overview.embeddings.visit_summaries_missing)"></strong>
-          / <span x-text="overview && overview.embeddings.visit_summaries_total"></span> embedded
-        </div>
-      </div>
-      <div class="admin-row">
-        <button @click="backfillEmbeddings()" :disabled="backfilling">Backfill missing embeddings</button>
-        <button @click="reindexVector()" :disabled="reindexing">Reindex vector DB</button>
-        <span x-show="backfillResult" x-text="backfillResult"></span>
-        <span x-show="reindexResult" x-text="reindexResult"></span>
-      </div>
-    </section>
-
-    <!-- ============ Queue health ============ -->
-    <section class="admin-card" x-show="overview">
-      <h2>Queue health</h2>
-      <template x-for="stage in stageList()" :key="stage.table + stage.stage">
-        <div class="admin-row queue-row">
-          <span class="row-label" x-text="stage.table + ' / ' + stage.stage"></span>
-          <div class="row-badges">
-            <template x-for="[status, count] in Object.entries(stage.counts)" :key="status">
-              <span class="badge" :class="'ai-' + status" x-text="status + ': ' + count"></span>
-            </template>
-          </div>
-          <div class="row-actions">
-            <span x-show="requeueResult[stage.table + stage.stage]" x-text="requeueResult[stage.table + stage.stage]"></span>
-            <button
-              x-show="(stage.counts.failed || 0) > 0"
-              @click="requeueFailed(stage.table, stage.stage)"
-              :disabled="requeuing === (stage.table + stage.stage)">
-              Requeue <span x-text="stage.counts.failed"></span> failed
-            </button>
-            <span x-show="skipFailedResult[stage.table + stage.stage]" x-text="skipFailedResult[stage.table + stage.stage]"></span>
-            <button
-              x-show="(stage.counts.failed || 0) > 0"
-              title="Marks failed rows older than 7 days as 'skipped' instead of retrying them -- for failures that keep re-failing (bad media, a det_id Frigate no longer has), not transient ones."
-              @click="skipFailedOlderThan(stage.table, stage.stage, 7)"
-              :disabled="skippingFailed === (stage.table + stage.stage)">
-              Skip failed older than 7d
-            </button>
-          </div>
-        </div>
-      </template>
-    </section>
-
-    <!-- ============ Disk / DB usage ============ -->
-    <section class="admin-card">
-      <h2>Storage</h2>
-      <div class="stat-grid" x-show="diskUsage">
-        <div class="stat-tile"><span class="stat-value" x-text="fmtBytes(diskUsage && diskUsage.video_storage.bytes)"></span><span class="stat-label">video storage (<span x-text="diskUsage && diskUsage.video_storage.file_count"></span> files)</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtBytes(diskUsage && diskUsage.video_storage_alerts.bytes)"></span><span class="stat-label">alert video storage (<span x-text="diskUsage && diskUsage.video_storage_alerts.file_count"></span> files)</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtBytes(diskUsage && diskUsage.event_images_storage.bytes)"></span><span class="stat-label">event image storage (<span x-text="diskUsage && diskUsage.event_images_storage.file_count"></span> files)</span></div>
-        <div class="stat-tile"><span class="stat-value" x-text="fmtBytes(overview && overview.db_size.database_bytes)"></span><span class="stat-label">database total</span></div>
-      </div>
-      <p class="status-line" x-show="!diskUsage">Loading disk usage&hellip;</p>
-      <table class="admin-table" x-show="overview">
-        <thead><tr><th>Table</th><th class="num">Size</th></tr></thead>
-        <tbody>
-          <template x-for="t in (overview ? overview.db_size.tables : [])" :key="t.table">
-            <tr><td x-text="t.table"></td><td class="num" x-text="fmtBytes(t.bytes)"></td></tr>
-          </template>
-        </tbody>
-      </table>
     </section>
 
     <!-- ============ Retention purge ============ -->
@@ -517,39 +590,9 @@
       </div>
     </div>
 
-    <!-- ============ Reports ============ -->
-    <section class="admin-card">
-      <h2>Reports</h2>
-      <p class="status-line">Generate a report on demand and open it in a new tab -- the same HTML n8n's scheduled report workflows email/Telegram.</p>
-      <div class="admin-row">
-        <label>
-          Type
-          <select x-model="reportSource">
-            <option value="events">Events</option>
-            <option value="visits">Visits (alerts)</option>
-          </select>
-        </label>
-        <label>
-          Object type
-          <select x-model="reportObjectLabel">
-            <option value="">All types</option>
-            <template x-for="t in objectTypes" :key="t">
-              <option :value="t" x-text="t"></option>
-            </template>
-          </select>
-        </label>
-        <label>
-          Last (hours)
-          <input type="number" min="1" x-model.number="reportHours" style="width:90px">
-        </label>
-        <label class="checkbox-label">
-          <input type="checkbox" x-model="reportIncludeImage">
-          Include image
-        </label>
-        <button @click="generateReport()" :disabled="generatingReport">Generate &amp; open</button>
-      </div>
-      <p class="status-line" x-show="reportError" style="color:#ff6b6b" x-text="reportError"></p>
-    </section>
+    </div>
+
+    <div x-show="tab === 'reports'">
 
     <!-- ============ AI report (same as the scheduled Telegram reports) ============ -->
     <section class="admin-card">
@@ -566,14 +609,23 @@
       <div class="admin-row">
         <label>
           Time frame
-          <select x-model="aiReportFrame">
+          <select x-model="aiReportFrame" @change="aiReportFrameChanged()">
             <template x-for="h in [1, 3, 6, 12, 24]" :key="h">
               <option :value="'h:' + h" :selected="aiReportFrame === 'h:' + h" x-text="'Last ' + h + ' hour' + (h > 1 ? 's' : '')"></option>
             </template>
             <template x-for="s in aiReportSchedules()" :key="s.name">
               <option :value="'s:' + s.name" :selected="aiReportFrame === 's:' + s.name" x-text="'Last ' + s.name + ' (' + s.start + '–' + s.end + ')'"></option>
             </template>
+            <option value="custom:" :selected="aiReportFrame === 'custom:'">Custom range…</option>
           </select>
+        </label>
+        <label x-show="aiReportFrame === 'custom:'">
+          From
+          <input type="datetime-local" x-model="aiReportFrom" :max="aiReportTo || undefined">
+        </label>
+        <label x-show="aiReportFrame === 'custom:'" title="Leave empty for 'until now'">
+          To
+          <input type="datetime-local" x-model="aiReportTo" :min="aiReportFrom || undefined">
         </label>
         <label>
           Camera
@@ -611,24 +663,87 @@
         <p class="status-line" x-text="aiReportResultMeta"></p>
         <div class="ai-report-text" x-html="aiReportResult"></div>
       </div>
-      <details x-show="aiReportConfig && aiReportConfig.recent && aiReportConfig.recent.length" class="ai-report-recent">
-        <summary>Recent scheduled reports</summary>
-        <table class="admin-table">
-          <thead><tr><th>Window</th><th>Report</th><th>Camera</th><th>Status</th><th>Built from</th><th></th></tr></thead>
+    </section>
+
+    <!-- ============ Report history (every scheduled report ever generated, paged) ============ -->
+    <section class="admin-card">
+      <h2>Report history</h2>
+      <p class="status-line">Every scheduled report that was generated, newest first. Click a row to read it.</p>
+      <div class="admin-row">
+        <div class="period-nav">
+          <button @click="histMonthStep(-1)" :disabled="histLoading" title="Previous month">&lsaquo;</button>
+          <input type="month" x-model="histMonth" @change="loadHistory(true)" :max="histThisMonth()" title="Month (empty = all time)" x-show="histMonth">
+          <strong class="period-label" x-show="!histMonth">All time</strong>
+          <button @click="histMonthStep(1)" :disabled="histLoading || !histMonth || histMonth >= histThisMonth()" title="Next month">&rsaquo;</button>
+          <button class="link-button" x-show="histMonth" @click="histMonth = ''; loadHistory(true)">All time</button>
+        </div>
+        <label>
+          Camera
+          <select x-model="histCamera" @change="loadHistory(true)">
+            <option value="">All</option>
+            <option value="*">One report for all cameras</option>
+            <template x-for="c in cameras" :key="c"><option :value="c" x-text="c"></option></template>
+          </select>
+        </label>
+        <label>
+          Report
+          <select x-model="histGroup" @change="loadHistory(true)">
+            <option value="">All</option>
+            <template x-for="g in aiReportGroups()" :key="g.key"><option :value="g.key" x-text="g.label"></option></template>
+          </select>
+        </label>
+        <label>
+          Schedule
+          <select x-model="histSchedule" @change="loadHistory(true)">
+            <option value="">All</option>
+            <template x-for="n in histScheduleNames()" :key="n"><option :value="n" x-text="n"></option></template>
+          </select>
+        </label>
+        <label>
+          Status
+          <select x-model="histStatus" @change="loadHistory(true)">
+            <option value="">All</option>
+            <option value="done">Sent</option>
+            <option value="skipped">Skipped (no events)</option>
+            <option value="failed">Failed</option>
+            <option value="retry">Retrying</option>
+            <option value="processing">Generating</option>
+          </select>
+        </label>
+      </div>
+      <p class="status-line bad-text" x-show="histError" x-text="histError"></p>
+      <p class="status-line" x-show="hist && !hist.total">No reports match these filters.</p>
+      <table class="admin-table history-table" x-show="hist && hist.total">
+        <thead><tr><th>Window</th><th>Report</th><th>Camera</th><th>Status</th><th>Built from</th></tr></thead>
+        <template x-for="r in (hist ? hist.items : [])" :key="r.id">
           <tbody>
-            <template x-for="r in (aiReportConfig && aiReportConfig.recent) || []" :key="r.id">
-              <tr>
-                <td x-text="new Date(r.window_start).toLocaleString() + ' – ' + new Date(r.window_end).toLocaleTimeString()"></td>
-                <td x-text="r.schedule_name + (r.group_key !== 'all' ? ' (' + r.group_key + ')' : '')"></td>
-                <td x-text="r.camera === '*' ? 'all' : r.camera"></td>
-                <td x-text="r.status"></td>
-                <td x-text="r.input_info || ''"></td>
-                <td><button x-show="r.report_text" @click="aiReportResult = r.report_text.replace(/\n/g, '<br>'); aiReportResultMeta = 'Scheduled report #' + r.id">View</button></td>
-              </tr>
-            </template>
+            <tr class="history-row" :class="{ open: histOpenId === r.id }" @click="histOpenId = histOpenId === r.id ? null : r.id">
+              <td><span class="history-caret" x-text="histOpenId === r.id ? '▾' : '▸'"></span> <span x-text="fmtWindow(r.window_start, r.window_end)"></span></td>
+              <td x-text="r.schedule_name + (r.group_key !== 'all' ? ' · ' + r.group_key : '')"></td>
+              <td x-text="r.camera === '*' ? 'all cameras' : r.camera"></td>
+              <td><span class="flag" :class="histStatusClass(r.status)" x-text="histStatusLabel(r.status)"></span></td>
+              <td class="muted-cell" x-text="r.input_info || ''"></td>
+            </tr>
+            <tr x-show="histOpenId === r.id" class="history-text-row">
+              <td colspan="5">
+                <div class="ai-report-text" x-show="r.report_text" x-html="reportHtml(r.report_text)"></div>
+                <p class="status-line" x-show="!r.report_text"
+                   x-text="r.status === 'skipped' ? 'No events in this window, so nothing was sent.' : 'No text was generated for this report.'"></p>
+                <p class="status-line">
+                  Generated <span x-text="new Date(r.created_at).toLocaleString()"></span>
+                  <span x-show="r.attempt_count > 1" x-text="' · ' + r.attempt_count + ' attempts'"></span>
+                  <span x-show="r.telegram_message_id"> · sent to Telegram</span>
+                </p>
+              </td>
+            </tr>
           </tbody>
-        </table>
-      </details>
+        </template>
+      </table>
+      <div class="pager" x-show="hist && hist.total > hist.limit">
+        <button @click="histPage(-1)" :disabled="histLoading || hist.offset === 0">&lsaquo; Newer</button>
+        <span class="status-line" x-text="hist ? (hist.offset + 1) + '–' + Math.min(hist.offset + hist.limit, hist.total) + ' of ' + hist.total : ''"></span>
+        <button @click="histPage(1)" :disabled="histLoading || hist.offset + hist.limit >= hist.total">Older &rsaquo;</button>
+      </div>
     </section>
 
     <!-- ============ Hourly digests (what scheduled reports are written from) ============ -->
@@ -639,7 +754,8 @@
         <span x-text="hourly ? hourly.settings.hourly_settle_minutes : 15"></span> min after the hour
         ends. Scheduled reports are written from these digests instead of from every single
         sighting, so repeats such as a parked car detected over and over are merged once, per hour.
-        Click a cell to read a digest.
+        Click a cell to read a digest. In the month view a cell is one day: the number is how many
+        of its hours have a ready digest, a red dot means some hour failed -- click it to open that day.
       </p>
       <p class="status-line bad-text" x-show="hourly && !hourly.enabled">
         Not collecting: hourly digests are only built while reports are enabled
@@ -647,13 +763,20 @@
         <span x-show="hourly && hourly.reports_enabled">-- and <code>hourly_summaries</code> isn't false</span>).
       </p>
       <div class="admin-row">
+        <div class="seg" role="group" aria-label="Period">
+          <template x-for="v in ['day', 'week', 'month']" :key="v">
+            <button :class="{ active: hourlyView === v }" @click="hourlySetView(v)" x-text="v[0].toUpperCase() + v.slice(1)"></button>
+          </template>
+        </div>
+        <div class="period-nav">
+          <button @click="hourlyGo(hourly && hourly.prev)" :disabled="!hourly || hourlyLoading" title="Previous">&lsaquo;</button>
+          <strong class="period-label" x-text="hourly && hourly.label ? hourly.label : '…'"></strong>
+          <button @click="hourlyGo(hourly && hourly.next)" :disabled="!hourly || !hourly.next || hourlyLoading" title="Next">&rsaquo;</button>
+          <button class="link-button" x-show="hourly && !hourly.is_current" @click="hourlyGo(null)">Today</button>
+        </div>
         <label>
-          Show
-          <select x-model.number="hourlyHours" @change="loadHourly()">
-            <option :value="24">Last 24 hours</option>
-            <option :value="48">Last 48 hours</option>
-            <option :value="168">Last 7 days</option>
-          </select>
+          Go to
+          <input type="date" x-model="hourlyDate" :max="hourly && hourly.today" @change="loadHourly()">
         </label>
         <label>
           Camera
@@ -664,7 +787,7 @@
             </template>
           </select>
         </label>
-        <button @click="loadHourly()" :disabled="hourlyLoading" x-text="hourlyLoading ? 'Loading…' : 'Refresh'"></button>
+        <span class="status-line" x-show="hourlyLoading">Loading…</span>
       </div>
       <p class="status-line bad-text" x-show="hourlyError" x-text="hourlyError"></p>
       <div class="hourly-legend" x-show="hourly">
@@ -674,17 +797,16 @@
             <span x-text="s.label + ' ' + (hourly ? hourly.totals[s.key] : '')"></span>
           </span>
         </template>
-        <span class="status-line" x-show="hourly && !hourly.cells.length">No events in this range.</span>
+        <span class="status-line" x-show="hourly && !hourlyHasData()">No events in this period.</span>
       </div>
-      <div class="hourly-grid-wrap" x-show="hourly && hourly.cells.length">
-        <table class="hourly-grid">
+      <div class="hourly-grid-wrap" x-show="hourly && hourlyHasData()">
+        <table class="hourly-grid" :class="'view-' + (hourly ? hourly.view : '')">
           <thead>
             <tr>
               <th class="hourly-row-head"></th>
-              <template x-for="h in (hourly ? hourly.hours : [])" :key="h">
-                <th :class="{ 'day-start': hourlyIsDayStart(h) }"
-                    :title="hourlyDayLabel(h) + ' ' + hourlyHourLabel(h) + ':00'">
-                  <span x-text="hourlyIsDayStart(h) ? hourlyDayLabel(h) : (Number(hourlyHourLabel(h)) % 3 === 0 ? hourlyHourLabel(h) : '')"></span>
+              <template x-for="col in hourlyColumns()" :key="col.key">
+                <th :class="{ 'day-start': col.dayStart, weekend: col.weekend }" :title="col.title">
+                  <span x-text="col.label"></span>
                 </th>
               </template>
             </tr>
@@ -693,11 +815,12 @@
             <template x-for="row in hourlyRows()" :key="row.key">
               <tr>
                 <th class="hourly-row-head" x-text="row.camera + ' · ' + row.object_type"></th>
-                <template x-for="cell in row.cells" :key="cell.hour_start">
-                  <td :class="{ 'day-start': hourlyIsDayStart(cell.hour_start) }">
-                    <button class="hcell" :class="['hs-' + cell.state, hourlyDetail && hourlyDetail.cell === cell ? 'selected' : '']"
+                <template x-for="cell in row.cells" :key="cell.key">
+                  <td :class="{ 'day-start': cell.dayStart, weekend: cell.weekend }">
+                    <button class="hcell" :class="['hs-' + cell.state, hourlyDetail && hourlyDetail.cell === cell ? 'selected' : '', cell.has_failed ? 'has-failed' : '']"
                             :title="hourlyCellTitle(row, cell)" @click="openHourlyCell(row, cell)"
-                            :disabled="cell.state === 'empty'"></button>
+                            :disabled="cell.state === 'empty'"
+                            x-text="cell.day && cell.state !== 'empty' ? cell.done_hours : ''"></button>
                   </td>
                 </template>
               </tr>
@@ -730,6 +853,41 @@
         </template>
       </div>
     </section>
+
+    <!-- ============ HTML report export ============ -->
+    <section class="admin-card">
+      <h2>HTML report export</h2>
+      <p class="status-line">Generate a report on demand and open it in a new tab -- the same HTML n8n's scheduled report workflows email/Telegram.</p>
+      <div class="admin-row">
+        <label>
+          Type
+          <select x-model="reportSource">
+            <option value="events">Events</option>
+            <option value="visits">Visits (alerts)</option>
+          </select>
+        </label>
+        <label>
+          Object type
+          <select x-model="reportObjectLabel">
+            <option value="">All types</option>
+            <template x-for="t in objectTypes" :key="t">
+              <option :value="t" x-text="t"></option>
+            </template>
+          </select>
+        </label>
+        <label>
+          Last (hours)
+          <input type="number" min="1" x-model.number="reportHours" style="width:90px">
+        </label>
+        <label class="checkbox-label">
+          <input type="checkbox" x-model="reportIncludeImage">
+          Include image
+        </label>
+        <button @click="generateReport()" :disabled="generatingReport">Generate &amp; open</button>
+      </div>
+      <p class="status-line" x-show="reportError" style="color:#ff6b6b" x-text="reportError"></p>
+    </section>
+    </div>
 
   </div>
 

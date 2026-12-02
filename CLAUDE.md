@@ -917,7 +917,16 @@ rows; `POST /reports/scheduled/preview?camera=&group=&schedule=|hours=&send=` ge
 demand -- a schedule's most recent window, or the last N hours (default 24, camera `*` = all) --
 never recorded, so it can't suppress the real send. Works with no schedules/`enabled: false` too
 (an implicit "all" group with the `defaults:` prompt). Backs the admin dashboard's **AI report**
-card (time-frame/camera/group selectors, "Also send to Telegram", inline result, recent sends).
+card (time-frame -- including a custom From/To range, `start`/`end`, max 31 days --
+camera/group selectors, "Also send to Telegram", inline result). `GET /reports/scheduled/history`
+(`month=YYYY-MM`, camera/group/schedule/status filters, `limit`/`offset`, returns `total`) backs the
+paged **Report history** card. The admin page itself is split into Overview / Queue / Maintenance /
+Reports tabs (URL hash); the Reports tab only loads its data while open. Overview is read-only (a
+status strip per subsystem, volume KPIs, one stacked status bar per pipeline stage, effective
+feature flags, Frigate stats, per-type/per-camera breakdowns, storage). Every action lives
+elsewhere: Requeue / give-up-on-failures per stage (now including `visits`/`summary`) and the
+search-index backfill/reindex on **Queue**; the embedding-backend check and profiles.yaml
+validation as "System checks" on **Maintenance**, above retention purge and event deletion.
 
 ### Hourly digests (`hourly_summaries.py`) -- what scheduled reports are written from
 
@@ -963,7 +972,11 @@ into `yard_stats.hourly_summaries`. Scheduled and on-demand reports read the dig
   (what it was built from). `source=raw` on the preview endpoint, and the admin card's "Raw
   events", is the explicit exception.
 - **Admin and API.** `GET /reports/hourly` returns `hourly_summaries.coverage`: per-cell display
-  states plus totals. The **Hourly digests** card renders it as a camera·type × hour grid
+  states plus totals. With `view=day|week|month&date=` it covers one calendar period in the
+  reports timezone (`period_window`, Monday-start weeks), with `prev`/`next` dates for paging back
+  to the retention limit; `view=month` rolls hours up per local day (`day_cells`, coloured by
+  progress, failures flagged as `has_failed` instead of turning a mostly-good day red). The
+  **Hourly digests** card renders it as a camera·type × hour (or × day) grid
   (`hourlyRows`, cells keyed by epoch ms, since the API's and psycopg2's ISO offsets can differ).
   Clicking a cell loads `GET /reports/hourly/{id}`; **Regenerate** calls
   `POST .../regenerate` (status `retry` with a back-dated `status_changed_at`, so the 5-minute
