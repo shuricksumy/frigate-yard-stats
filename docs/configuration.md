@@ -312,7 +312,7 @@ times, and an unknown timezone.
 
 You can check an edited file **before** restarting the container in two ways:
 
-- Click the admin dashboard's **Validate** button (Health card, `profiles.yaml` row,
+- Click the admin dashboard's **Validate** button (Maintenance tab › System checks,
   `GET /admin/profile/validate`). It re-reads the bind-mounted file from disk and also shows
   whether it differs from what the running service loaded ("restart to apply").
 - Run `docker compose exec ingest-worker python profile_validator.py` (exit code 1 on errors).
@@ -619,13 +619,14 @@ reports:                         # engine settings
   prompt stays bounded.
 - Not gated by `telegram_*_mode` — only needs `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`.
 
-To get a report right now, use the admin dashboard's **AI report** card (`/ui/admin`): pick a time
-frame (last 1–24 hours, or a schedule's last window), a camera (or all cameras), optionally tick
-"Also send to Telegram", and click **Generate report** — the text shows on the page. It works even
-with `reports.enabled: false` or no schedules (it then uses the `defaults:` prompt). The same card
-lists recent scheduled sends. Or call the API directly from Swagger UI (`/docs`):
-`POST /reports/scheduled/preview?schedule=night&camera=<camera>` generates the most recent window
-now (add `&send=true` to also post it to Telegram — never recorded, so the real send still
+To get a report right now, use the **AI report** card on the admin page's Reports tab
+(`/ui/admin#reports`): pick a time frame (last 1–24 hours, a schedule's last window, or **Custom
+range…** with From/To dates, up to 31 days), a camera (or all cameras), optionally tick "Also send
+to Telegram", and click **Generate report** — the text shows on the page. It works even with
+`reports.enabled: false` or no schedules (it then uses the `defaults:` prompt). Reports already
+sent are under **Report history** on the same tab. Or call the API directly from Swagger UI
+(`/docs`): `POST /reports/scheduled/preview?schedule=night&camera=<camera>` generates the most
+recent window (or `?start=...&end=...` for any range) now (add `&send=true` to also post it to Telegram — never recorded, so the real send still
 happens). `GET /reports/scheduled` shows how your `profiles.yaml` was resolved (groups, each
 schedule's last window and next send) and the most recent reports.
 
@@ -661,8 +662,10 @@ owner's car. The model endpoint is the `reports:` block's, with its own `hourly_
 See `profiles.yaml.example` for every setting; `hourly_summaries: false` turns digests off and
 reports read raw sightings as before.
 
-**Admin page.** The **Hourly digests** card shows a grid of camera·type × hour cells with these
-states:
+**Admin page.** The **Hourly digests** card (Reports tab) shows a grid of camera·type cells by
+**Day** (24 hours), **Week** (Monday–Sunday) or **Month** (one cell per day, numbered with how many
+of its hours are ready; a red dot marks a failed hour), with ‹ › to page back to the retention
+limit. Cell states:
 - Ready: the digest is stored.
 - No AI text: the hour had events, but none with an AI description.
 - Queued: waiting to be digested.
@@ -675,7 +678,11 @@ Click a cell to read that hour's digest or **Regenerate** it (e.g. after changin
 **AI report** card builds on-demand reports from the digests by default. **Source: Raw events** is
 the exception: it sends every sighting to the model, which is slow on a busy window.
 
-API: `GET /reports/hourly?hours=48&camera=` (coverage), `GET /reports/hourly/{id}` (one digest),
+Every scheduled report that was sent is listed under **Report history** on the same tab, newest
+first, filterable by month, camera, report, schedule and status, 15 per page; click one to read it.
+
+API: `GET /reports/hourly?view=day|week|month&date=YYYY-MM-DD&camera=` (coverage for one period;
+`?hours=48` for the last N hours), `GET /reports/scheduled/history?month=&camera=&group=&schedule=&status=&limit=&offset=`, `GET /reports/hourly/{id}` (one digest),
 `POST /reports/hourly/{id}/regenerate`, and `source=hourly|raw` on
 `POST /reports/scheduled/preview`.
 

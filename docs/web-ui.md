@@ -62,7 +62,7 @@ AI status doesn't apply here (hidden, same as on the Visits tab) since a search 
 implies AI analysis exists.
 
 Results are a flat, ranked grid — most relevant first, no "page 2" concept — spanning both
-per-event sightings and per-visit alert-stage sightings together (there's no separate toggle for
+per-event sightings and per-visit summaries together (there's no separate toggle for
 "just events" or "just visits" in the UI). Click a result to open the exact same lightbox the
 Events/Visits tabs use, whether it's an event or a visit under the hood. If the embedding backend
 is unreachable or misconfigured, an error banner explains why instead of silently showing an empty
@@ -124,7 +124,7 @@ A download button next to the close button grabs whichever of video/image is cur
 
 ## What the badges mean
 
-- **`ai: <status>`** — `new` (not analyzed yet), `processing` (an n8n run has claimed it right
+- **`ai: <status>`** — `new` (not analyzed yet), `processing` (being analyzed right
   now), `retry` (a previous attempt didn't finish cleanly, will be picked up again), `failed`
   (gave up after repeated errors), `done` (a sighting exists — click the card to see it), `skipped`
   (this event never had a snapshot to crop in the first place — Frigate detected it but never
@@ -142,47 +142,54 @@ pager — it's a fixed-size ranked top-N grid, not a browsable list.
 
 ## Auto-refresh
 
-The checkbox next to the Search button keeps the current page's data refreshing on its own,
-without you needing to hit Search repeatedly while watching activity come in live.
+Off by default, so the grid stays put while you browse. Tick the **Auto-refresh** checkbox next to
+the Search button to reload the current page every 15 seconds, for watching activity come in live.
 
 ## Admin dashboard
 
 A separate page at `/ui/admin` (linked from the main report UI's header) for operational
-health/maintenance rather than browsing sightings — same login (the same API key/cookie works on
-both pages). It shows:
+health and maintenance rather than browsing sightings. It uses the same login: the same API key and
+cookie work on both pages. It has four tabs; the open tab is kept in the address bar
+(`/ui/admin#queue`), so a reload or a bookmark lands on the same one.
 
-- **Health** — feature flags currently on (AI stage, video storage, Telegram modes, etc.), pgvector
-  extension/index status, and an on-demand "Check now" button that live-tests your embedding
-  backend (`LLAMA_PROXY_EMBED_PATH`) and reports whether it's reachable and returning the right
-  vector size. This flags summary only ever reflects `ingest-worker`'s hardcoded fallback defaults
-  — it doesn't parse `profiles.yaml` at all, so it won't show a `defaults:` section value or any
-  per-object-type override (see "Per-object-type overrides" in [`configuration.md`](configuration.md))
-  even though it's actually in effect for that type. For AI stage/video storage/Telegram/crop
-  settings specifically, treat this summary as unreliable — check `profiles.yaml` directly instead.
-  The "By object type"/"By camera" row counts below do reflect whatever actually happened, since
-  those come from real data, not the static flag summary.
-- **Counts** — total events, visits, sightings (any object type), and retention info (how many months
-  you're keeping, and the oldest event still in the database).
-- **By object type** — one row per Frigate object label (car/truck/person/dog/...) showing its own
-  event/sighting row counts, an approximate Postgres byte footprint, real on-disk video bytes, and
-  real on-disk event-image bytes (`store_event_images`, both parsed from stored filenames, which
-  always start with the object type). Lets you see at a glance which type is actually driving
-  disk/DB growth instead of only a pipeline-wide total.
-- **By camera** — the same idea, one row per Frigate camera instead of object type: event/sighting
-  row counts, real on-disk video bytes, and real on-disk event-image bytes. Both byte figures come
-  straight from each camera's own top-level storage directory (`video.py`/`event_images.py` both
-  store files under `camera/YYYY/MM/DD/...` — see
-  [`configuration.md`](configuration.md#video-storage-layout)), not filename parsing, so a video
-  clip stored before that layout existed won't show up under a real camera name here (it lands
-  under whichever year directory it was written to instead) — event images always used this layout.
-- **Semantic search coverage** — how many sightings have an embedding vs. don't, with buttons to
-  backfill missing ones or reindex the vector database.
-- **Queue health** — a status breakdown (new/processing/retry/failed/done) for every queue stage
-  (crop/video/AI on events, video on visits). Any stage with failed rows gets a "Requeue N
-  failed" button — the same fix `frigate/sql/queue-debug.sql` documents for manual psql use, now a
-  real button instead of requiring shell access.
-- **Storage** — disk usage for stored video (main and alerts) and stored full-resolution event
-  images (`store_event_images`), plus Postgres database size broken down per table.
+### Overview
+
+Read-only: everything here only displays information, and every action lives on another tab.
+
+- **Status tiles** for Frigate (online / offline / no heartbeat), Processing (failures and how
+  much is waiting), Search index (how much AI text is searchable), Reports (on/off and the next
+  send) and Storage. Each is green, yellow or red; clicking one opens the tab that deals with it.
+- **Totals**: events, visits, AI descriptions, visit summaries, events per day and days of history.
+- **Pipeline**: one bar per processing stage (snapshots, AI descriptions, event videos, visit
+  videos, visit summaries) showing done / skipped / waiting / in progress / retrying / failed.
+- **Features**: what is switched on, as resolved from `profiles.yaml`. A per-type override is
+  spelled out, e.g. "on for car, person".
+- **Frigate**: per-camera fps, detector inference speed, CPU, memory and GPU, from Frigate's own
+  MQTT stats.
+- **By object type** and **By camera**: events, AI descriptions, approximate database size and
+  stored files. Stored files are counted per camera from each camera's top-level storage directory
+  (see [`configuration.md`](configuration.md#video-storage-layout)); a clip stored before that
+  layout existed shows under its year directory instead.
+- **Storage**: database size per table, plus stored videos and event images.
+
+### Queue
+
+For re-running or giving up on stuck work. Nothing here deletes anything.
+
+- **Processing queues**: one row per stage with its full status breakdown. A stage with failures
+  gets two buttons:
+  - **Requeue N failed**: every failed row gets a fresh set of attempts.
+  - **Give up on failures older than 7 days**: marks them as skipped, so permanent failures (for
+    example media Frigate no longer has) stop retrying and stop counting as failed.
+- **Search index**: how many AI descriptions and visit summaries have an embedding, the vector
+  index status, and **Backfill missing embeddings** / **Rebuild vector indexes**.
+
+### Maintenance
+
+- **System checks**: **Check now** sends one test embedding to your embedding backend
+  (`LLAMA_PROXY_EMBED_PATH`) and checks the vector size; **Validate** re-reads `profiles.yaml` from
+  disk and lists any errors or warnings with their line numbers, and whether a restart is needed to
+  apply it.
 - **Retention purge** — pick a cutoff in days, then hit Preview to see exactly what would happen,
   and Delete/Clear now, which asks for an explicit confirmation spelling out those same numbers
   before anything actually changes. Nothing happens from a single click. Four checkboxes control
@@ -264,6 +271,20 @@ both pages). It shows:
   Deletion is permanent and covers the events' sightings (AI analysis text and embeddings) and any
   stored images/clips on disk. There is no undo — if you only want to reclaim space and would
   rather keep the text searchable, use Retention purge's media-only mode instead.
-- **Reports** — generate a report on demand (Events or Visits/alerts, any object type or all, a
-  time window, an "Include image" checkbox) and open it in a new tab -- the exact same HTML n8n's
-  scheduled report workflows email/Telegram, without waiting for the next scheduled run.
+### Reports
+
+- **AI report**: generate the same LLM-written report the scheduled Telegram reports send, for
+  the last 1–24 hours, a schedule's last window, or a **Custom range…** of up to 31 days. Pick a
+  camera (or all) and a report (all types, or a type with its own report), optionally send it to
+  Telegram too. It is built from the hourly digests by default; **Source: Raw events** sends every
+  sighting to the model instead (slow on a busy window).
+- **Report history**: every scheduled report that was generated, newest first, 15 per page.
+  Filter by month (‹ › to step), camera, report, schedule and status; click a row to read it.
+- **Hourly digests**: which hours have a stored digest, as a grid by **Day**, **Week** or
+  **Month** with ‹ › to go back as far as your data does. In the month view each cell is a day,
+  numbered with how many of its hours are ready, with a red dot if an hour failed; click it to open
+  that day. Click an hour to read its digest or **Regenerate** it. See
+  [`configuration.md`](configuration.md#hourly-digests-what-scheduled-reports-are-written-from).
+- **HTML report export**: generate a report on demand (Events or Visits/alerts, any object type
+  or all, a time window, an "Include image" checkbox) and open it in a new tab -- the exact same
+  HTML n8n's scheduled report workflows email/Telegram.

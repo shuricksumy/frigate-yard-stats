@@ -85,7 +85,9 @@ function eventsApp() {
     hoursOptions: [1, 3, 6, 12, 24],
     searchPrecisionOptions: SEARCH_PRECISION_OPTIONS,
 
-    autoRefreshEnabled: true,
+    // Off by default: a refresh every few seconds re-renders the grid under you while browsing.
+    // The checkbox next to Search turns it on for watching activity live.
+    autoRefreshEnabled: false,
     lastUpdated: null,
     _autoRefreshTimer: null,
 

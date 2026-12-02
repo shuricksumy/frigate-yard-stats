@@ -11,7 +11,7 @@
 # one space off from the key above it) stops ingest-worker with the exact line, column and a hint
 # in its log, instead of a traceback; typos/unknown keys, wrong value types and bad report
 # schedules are logged with their line number. Check an edit BEFORE restarting with the admin
-# dashboard's "Validate" button (/ui/admin, Health card) or:
+# admin page's "Validate" button (/ui/admin, Maintenance tab > System checks) or:
 #   docker compose exec ingest-worker python profile_validator.py
 #
 # Configures the internal AI stage -- ai_worker.py (ai_events_stage_enabled below), the only
@@ -321,7 +321,7 @@ object_types:
     # Example: a separate vehicle report (scheduled_reports.py). Giving car its own
     # report_prompt and/or report_schedules splits it (and truck, which copies this block via the
     # anchor) out of the main "all" report into its own "car+truck" report -- selectable as
-    # "car + truck only" in the admin page's AI report card. This one tracks the owner's own car
+    # "car + truck only" in the admin page's AI report card (Reports tab). This one tracks the owner's own car
     # separately from other traffic. REPLACE the placeholder car and plate below with your own.
     # report_schedules:                  # omit to use the defaults: schedules
     #   - name: vehicles-daily           # start == end = a full 24 hours
@@ -493,8 +493,9 @@ object_types:
 # faster, and well inside a small local model's context. Hours with no digest yet fall back to
 # raw lines, so a report never has a gap; at send_at a report waits up to
 # wait_for_hourly_minutes for missing digests first. A digest is rebuilt automatically when a
-# late AI analysis lands in its hour. The admin page's "Hourly digests" grid shows what is
-# stored; its AI report card can still build a report from raw events (Source: Raw events).
+# late AI analysis lands in its hour. The admin page's Reports tab shows what is stored (Hourly
+# digests, by day / week / month) and every report sent (Report history); its AI report card can
+# still build a report from raw events (Source: Raw events).
 # reports:
 #   enabled: false
 #   timezone: Europe/Berlin          # IANA zone for start/end/send_at; default: $TZ, else UTC

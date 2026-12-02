@@ -18,8 +18,8 @@ footage) — just to show the UI itself in motion. Same recording as an
   person, dog, ...) to Postgres, and separately to `frigate/reviews` to group multiple detections
   Frigate's own tracker considers the same real-world activity (occlusion/re-ID, label flicker)
   into a "visit".
-- Crops each event out of the recording (via ffmpeg, using Frigate's own detection region) and
-  stores the result — no image analysis yet at this point. Optionally stores the clip itself
+- Fetches each event's snapshot from Frigate (the same best-moment frame Frigate's own UI shows)
+  and stores a scaled copy — no image analysis yet at this point. Optionally stores the clip itself
   (per-event and/or per-visit) and sends Telegram notifications (photo/video per event, or one
   summary + video per visit).
 - An internal AI-stage poll loop (off by default): `ai_worker.py` sends each event's own cropped
@@ -31,6 +31,13 @@ footage) — just to show the UI itself in motion. Same recording as an
   own LPR read is kept alongside whatever the VLM says as a cross-check. A visit's own lightbox in
   the web UI shows every one of its linked events' sightings together, plus its own stored video —
   there's no separate visit-level VLM call.
+- An optional visit summary stage turns each visit's individual descriptions into one or two
+  sentences about the whole visit ("a car parked, then a person walked to the door").
+- **Scheduled Telegram reports** (per camera, per time window, per object type): an LLM-written
+  summary of a night or a day that calls out anything unusual. They're written from **hourly
+  digests** — one short AI summary per camera, object type and hour — so a parked car re-detected
+  dozens of times becomes one line, and a whole night fits easily in a small local model's
+  context. See [`docs/configuration.md`](docs/configuration.md#scheduled-telegram-reports).
 - A read/query/report/AI-queue API on `ingest-worker` (events, visits, sightings, aggregate stats,
   HTML report generation, plus the AI-stage queue mechanics the internal stage uses and n8n or any
   other caller can use instead) and a natural-language
@@ -38,9 +45,15 @@ footage) — just to show the UI itself in motion. Same recording as an
   same data — Events or Visits view, filters, a media lightbox with video/image toggle.
 - A configurable retention sweep deletes data (DB rows and any stored video files) past a set age
   (default 12 months) automatically, plus an ad-hoc purge API for a caller-chosen cutoff.
-- An admin dashboard (`/ui/admin`) covers operational health: queue status per stage with a
-  one-click "requeue failed" action, semantic-search embedding coverage/backfill/reindex,
-  disk/database size, and a preview-then-confirm retention purge.
+- An admin dashboard (`/ui/admin`) in four tabs: a read-only **Overview** (subsystem status,
+  pipeline progress, features, Frigate stats, storage); **Queue** (requeue or give up on failures
+  per stage, search-index backfill/rebuild); **Maintenance** (system checks, preview-then-confirm
+  retention purge, deleting false alarms); and **Reports** (on-demand AI reports for any date range,
+  report history, and the hourly digests by day, week or month). See
+  [`docs/web-ui.md`](docs/web-ui.md#admin-dashboard).
+- `profiles.yaml` is validated on every start: a mistake stops the service with the exact line and
+  a hint instead of a stack trace, and typos are logged with their line number. See
+  [`docs/configuration.md`](docs/configuration.md#validating-profilesyaml).
 
 ## Documentation
 
@@ -66,10 +79,10 @@ Frigate (MQTT frigate/events, every object label: car/truck/person/dog/...
          + frigate/reviews, Frigate's own review/alert grouping)
    │
    ▼
-ingest-worker/  (Python, one container, no LLM calls)
+ingest-worker/  (Python, one container)
    - MQTT subscribers -> Postgres (raw_events unfiltered by label, visits from the review stream)
-   - Poll loops (crop, video, alert-video): claim work race-safely
-     (FOR UPDATE SKIP LOCKED), fetch from Frigate, crop/download via ffmpeg, store the result,
+   - Poll loops (snapshot, video, visit-video): claim work race-safely
+     (FOR UPDATE SKIP LOCKED), fetch from Frigate, download clips via ffmpeg, store the result,
      fire-and-forget Telegram notifications
    - Applies its own Postgres schema on startup and runs retention cleanup on a schedule
    - FastAPI surface (Swagger UI at :8080/docs): unauthenticated admin/debug endpoints
@@ -85,11 +98,15 @@ AI stage (ai_worker.py, an internal ingest-worker poll-loop thread, off by
      prompt for that object type, writes the sighting back
    │
    ▼
-Daily/alerts report + Q&A workflows (n8n) -- read-only, call ingest-worker's report/query API
+Text-only LLM stages (internal, optional): visit summaries, hourly digests, scheduled
+Telegram reports -- all built from the sightings above, never from images
+   │
+   ▼
+Q&A / report workflows (n8n, optional) -- read-only, call ingest-worker's report/query API
 ```
 
-Three independent retry-with-backoff queue stages live on `raw_events` (crop, video, AI) and one
-more on `visits` (video) — `ingest-worker` owns all of them mechanically,
+Three independent retry-with-backoff queue stages live on `raw_events` (snapshot, video, AI) and
+two more on `visits` (video, summary) — `ingest-worker` owns all of them mechanically,
 including the AI stage's own policy (parallel limit, stale/max-age cutoffs, all tunable in
 `profiles.yaml`/`.env`) when using the built-in `ai_worker.py`; an external caller driving the same
 `/ai-queue/*` API instead (e.g. a custom n8n workflow) would decide that policy itself via query
@@ -130,8 +147,8 @@ like *"cars seen last week"* still goes through the normal structured filters (t
 object type) since that maps cleanly to real fields.
 
 Under the hood, this uses **pgvector** (a Postgres extension), not a separate vector database — the
-embeddings live as one more column right alongside everything else in the same universal `sightings`/
-`visit_sightings` tables, so there's no extra service to run or keep in sync. The actual embedding
+embeddings live as one more column right alongside everything else in the same `sightings`/
+`visit_summaries` tables, so there's no extra service to run or keep in sync. The actual embedding
 model is, by default, one more slot on your locally-hosted VLM setup (e.g.
 [`llama-slot-proxy`](https://github.com/shuricksumy/llama-slot-proxy)), or OpenAI's own embeddings
 API instead (`EMBEDDING_PROVIDER=openai`) — see [`docs/configuration.md`](docs/configuration.md)
@@ -163,8 +180,10 @@ Mosquitto broker) for a from-scratch dev stack with no external broker dependenc
 
 ## Prerequisites
 
-- Frigate **0.16+**, with `lpr.enabled: true` and a full-resolution record stream (separate from
-  the low-res detect stream) — clips and crops come from the record stream.
+- Frigate **0.16+** (tested on 0.17 and 0.18), with snapshots enabled on the cameras you want
+  analyzed and a full-resolution record stream (separate from the low-res detect stream) — clips
+  come from the record stream. `lpr.enabled: true` is optional (Frigate's plate read is kept
+  alongside the AI description).
 - A locally-hosted OpenAI-compatible VLM endpoint (e.g. a `llama.cpp` server, or
   [`llama-slot-proxy`](https://github.com/shuricksumy/llama-slot-proxy) — see Related projects
   below) reachable over HTTP — or, per object type, a hosted provider (OpenAI/Claude) instead, see
