@@ -1643,6 +1643,20 @@ every one of these media endpoints already accepts the API key via `?api_key=`, 
 needed. The suggested filename is `event-{id}` or `visit-{id}` (whichever id space the open
 lightbox is in) with a `.mp4`/`.jpg` extension matching what's actually being downloaded.
 
+**The lightbox is now a full-screen zoomable viewer** (`static/index.html`'s `.viewer`, the
+`zoom*`/`stage*`/`video*`/`viewer*` methods in `static/app.js`). Zoom is one CSS
+`translate() scale()` on a `.zoom-layer` covering the stage (`transform-origin: 0 0`), so it works
+identically on the `<img>` and the `<video>` -- the video therefore uses custom controls in a
+`.video-bar` *outside* the zoomed layer (native controls would scale with it). Pan is clamped to
+the letterboxed content box (`_contentBox`, from the media's natural size). Gestures are pointer
+events: two pointers pinch; one pans when zoomed, otherwise swipes (left/right = `viewerStep`
+through the list the card was opened from via `openAt(i)`, down = close). Two traps found while
+building it: (1) on touch, the browser also fires a native `dblclick` after a double-tap, so
+handling both toggled the zoom twice and ended back at 100% -- touch/pen double-tap is detected in
+`stageUp`, `dblclick` only acts when the last pointer was a mouse (`_ptrType`); (2) the global
+`header { margin-bottom: 16px }` rule leaked onto `header.viewer-bar`, leaving a see-through strip
+under the bar on phones.
+
 
 An optional `mosquitto` Compose profile (`--profile mqtt`) provides a local/dev MQTT broker for
 bringing up the whole pipeline from scratch without an existing broker -- fully opt-in, never

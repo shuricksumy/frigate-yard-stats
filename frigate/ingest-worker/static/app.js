@@ -112,6 +112,21 @@ function eventsApp() {
 
     lightboxEvent: null,
     lightboxMode: "video",
+    // Viewer: which card of currentList() is open (null when opened some other way), zoom/pan
+    // state of the media stage, the natural size of the shown image/video (for pan limits), and
+    // the custom video controls' state.
+    lightboxIndex: null,
+    zoom: { scale: 1, x: 0, y: 0, dragging: false },
+    zoomMax: 8,
+    media: { w: 0, h: 0 },
+    video: { playing: false, time: 0, duration: 0, rate: 1, muted: true },
+    viewerHint: "",
+    fullscreenSupported: !!(document.fullscreenEnabled),
+    _ptrs: {},
+    _gesture: null,
+    _lastTap: null,
+    _ptrType: "mouse",
+    _tapTimer: null,
     // Array of {title, fields}, one entry per sighting -- a plain event has at most one (vehicle
     // or person), but a visit can have several: one representative per distinct object type the
     // visit grouped together (see claim_ai_batch's only_visit_representative comment in db.py),
@@ -683,6 +698,9 @@ function eventsApp() {
 
     async openLightbox(event) {
       this.lightboxEvent = event;
+      this._viewerReset();
+      document.body.classList.add("viewer-open");
+      this._maybeHint();
       // Default to video when available, the still image as a last resort. The toggle buttons
       // (shown whenever both are available) let you switch between them freely.
       this.lightboxMode = event.has_video ? "video" : "image";
@@ -766,12 +784,348 @@ function eventsApp() {
     },
 
     closeLightbox() {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      document.body.classList.remove("viewer-open");
+      this.lightboxIndex = null;
       this.lightboxEvent = null;
       this.lightboxGroups = [];
       this.lightboxConnectedEvents = [];
       this.lightboxVisitSummary = null;
       this.lightboxParentVisit = null;
       this.lightboxVisitId = null;
+    },
+
+    // ---- Viewer: open by list position, step through the list ----
+
+    // Opens card i of the current view's list (Events/Visits/Search), remembering the position so
+    // the viewer can step to the previous/next card.
+    openAt(i) {
+      const item = this.currentList()[i];
+      if (!item) return;
+      this.lightboxIndex = i;
+      this.lightboxParentVisit = null;
+      if (this.viewMode === "visits") this.openVisitLightbox(item);
+      else if (this.viewMode === "search") this.openSearchResult(item);
+      else this.openLightbox(item);
+    },
+
+    _viewerNeighbour(dir) {
+      if (this.lightboxIndex === null) return null;
+      const list = this.currentList();
+      for (let j = this.lightboxIndex + dir; j >= 0 && j < list.length; j += dir) {
+        if (this.isOpenable(list[j])) return j;
+      }
+      return null;
+    },
+
+    viewerHasPrev() { return this._viewerNeighbour(-1) !== null; },
+    viewerHasNext() { return this._viewerNeighbour(1) !== null; },
+
+    viewerStep(dir) {
+      const j = this._viewerNeighbour(dir);
+      if (j !== null) this.openAt(j);
+    },
+
+    // The card the viewer was opened from (for its title), or the drilled-into connected event.
+    _viewerItem() {
+      if (!this.lightboxParentVisit && this.lightboxIndex !== null) {
+        const item = this.currentList()[this.lightboxIndex];
+        if (item) return item;
+      }
+      return this.lightboxEvent || {};
+    },
+
+    viewerTitle() {
+      const it = this._viewerItem();
+      const what = String(it.object_label || it.objects || (this.lightboxEvent && this.lightboxEvent.visitId ? "visit" : "event"))
+        .split(",").map((s) => s.trim()).filter(Boolean).join(", ");
+      const cam = it.camera || it.cameras;
+      return cam ? `${what} · ${cam}` : what;
+    },
+
+    viewerSubtitle() {
+      const it = this._viewerItem();
+      if (!it.start_ts) return "";
+      return it.end_ts ? this.formatTsWithDuration(it.start_ts, it.end_ts) : this.formatTs(it.start_ts);
+    },
+
+    setViewerMode(mode) {
+      if (this.lightboxMode === mode) return;
+      this.lightboxMode = mode;
+      this._viewerReset();
+    },
+
+    _viewerReset() {
+      this.zoom = { scale: 1, x: 0, y: 0, dragging: false };
+      this.media = { w: 0, h: 0 };
+      this.video = { playing: false, time: 0, duration: 0, rate: 1, muted: true };
+      this._ptrs = {};
+      this._gesture = null;
+    },
+
+    // A short gesture hint the first few times the viewer opens.
+    _maybeHint() {
+      const seen = Number(localStorage.getItem("viewerHintSeen") || 0);
+      if (seen >= 3) return;
+      localStorage.setItem("viewerHintSeen", String(seen + 1));
+      const touch = window.matchMedia("(pointer: coarse)").matches;
+      this.viewerHint = touch ? "Pinch or double-tap to zoom · swipe for next" : "Scroll or double-click to zoom · ←/→ for next";
+      setTimeout(() => { this.viewerHint = ""; }, 2600);
+    },
+
+    toggleFullscreen() {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else this.$refs.viewer.requestFullscreen().catch(() => {});
+    },
+
+    viewerKey(e) {
+      const tag = (e.target && e.target.tagName) || "";
+      if ((tag === "INPUT" && e.target.type !== "range") || tag === "TEXTAREA" || tag === "SELECT") return;
+      const k = e.key;
+      if (k === "Escape") {
+        if (document.fullscreenElement) return;  // the browser leaves full screen first
+        if (this.zoom.scale > 1.01) this.zoomReset(); else this.closeLightbox();
+      } else if (k === "ArrowLeft") { this.viewerStep(-1); }
+      else if (k === "ArrowRight") { this.viewerStep(1); }
+      else if (k === "+" || k === "=") { this.zoomBy(1.5); }
+      else if (k === "-" || k === "_") { this.zoomBy(1 / 1.5); }
+      else if (k === "0") { this.zoomReset(); }
+      else if (k === "f" || k === "F") { if (this.fullscreenSupported) this.toggleFullscreen(); }
+      else if (k === " " || k === "k") {
+        if (this.lightboxMode === "video" && this.lightboxEvent && this.lightboxEvent.has_video) this.videoToggle();
+        else return;
+      } else return;
+      e.preventDefault();
+    },
+
+    // ---- Viewer: zoom and pan ----
+    // The zoom layer covers the whole stage and is transformed with translate(x, y) scale(s)
+    // around its top-left corner; the media inside is letterboxed (object-fit: contain), so pan
+    // limits are computed from the media's displayed box, not the stage.
+
+    _stageSize() {
+      const r = this.$refs.stage.getBoundingClientRect();
+      return { W: r.width, H: r.height, left: r.left, top: r.top };
+    },
+
+    _contentBox() {
+      const { W, H } = this._stageSize();
+      const { w, h } = this.media;
+      if (!w || !h) return { W, H, cw: W, ch: H, ox: 0, oy: 0 };
+      const fit = Math.min(W / w, H / h);
+      const cw = w * fit, ch = h * fit;
+      return { W, H, cw, ch, ox: (W - cw) / 2, oy: (H - ch) / 2 };
+    },
+
+    zoomClamp() {
+      const z = this.zoom;
+      if (z.scale <= 1.001) { z.scale = 1; z.x = 0; z.y = 0; return; }
+      const { W, H, cw, ch, ox, oy } = this._contentBox();
+      const axis = (t, L, c, o) => (c * z.scale <= L
+        ? (L - c * z.scale) / 2 - o * z.scale
+        : Math.min(-o * z.scale, Math.max(L - (o + c) * z.scale, t)));
+      z.x = axis(z.x, W, cw, ox);
+      z.y = axis(z.y, H, ch, oy);
+    },
+
+    // Zoom to `scale`, keeping stage point (px, py) fixed under the finger/cursor.
+    zoomAt(px, py, scale) {
+      const z = this.zoom;
+      const ns = Math.min(this.zoomMax, Math.max(1, scale));
+      z.x = px - (px - z.x) * (ns / z.scale);
+      z.y = py - (py - z.y) * (ns / z.scale);
+      z.scale = ns;
+      this.zoomClamp();
+    },
+
+    zoomBy(factor) {
+      const { W, H } = this._stageSize();
+      this.zoomAt(W / 2, H / 2, this.zoom.scale * factor);
+    },
+
+    zoomReset() {
+      this.zoom.scale = 1;
+      this.zoomClamp();
+    },
+
+    _stagePoint(e) {
+      const { left, top } = this._stageSize();
+      return { x: e.clientX - left, y: e.clientY - top };
+    },
+
+    // Mouse double-click only: a touch double-tap is detected in stageUp, and the browser's own
+    // dblclick that follows it would otherwise toggle the zoom straight back.
+    zoomToggleAt(e) {
+      if (this._ptrType !== "mouse") return;
+      clearTimeout(this._tapTimer);
+      if (this.zoom.scale > 1.01) { this.zoomReset(); return; }
+      const p = this._stagePoint(e);
+      this.zoomAt(p.x, p.y, 2.5);
+    },
+
+    zoomTransform() {
+      const z = this.zoom;
+      return `transform: translate(${z.x}px, ${z.y}px) scale(${z.scale});`
+        + (z.dragging ? "" : "transition: transform 0.18s ease-out;");
+    },
+
+    stageWheel(e) {
+      if (!this.media.w) return;
+      const p = this._stagePoint(e);
+      // Trackpad pinch arrives as ctrl+wheel with small deltas; a mouse wheel with large ones.
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0022));
+      this.zoom.dragging = true;  // no easing while the wheel streams events
+      this.zoomAt(p.x, p.y, this.zoom.scale * factor);
+      clearTimeout(this._wheelTimer);
+      this._wheelTimer = setTimeout(() => { this.zoom.dragging = false; }, 120);
+    },
+
+    // Pointer gestures: two fingers pinch-zoom; one finger pans when zoomed, otherwise swipes
+    // (left/right = next/previous card, down = close); taps: double = zoom toggle, single on a
+    // video = play/pause.
+    stageDown(e) {
+      if (e.button > 0 || e.target.closest("button, a, input")) return;
+      // A new first finger starts a fresh gesture: drop pointers whose "up" got lost (e.g. one
+      // finger lifted outside the stage after a pinch), or the next tap would count as a pinch.
+      if (e.isPrimary) this._ptrs = {};
+      this._ptrType = e.pointerType || "mouse";
+      this.$refs.stage.setPointerCapture(e.pointerId);
+      const p = this._stagePoint(e);
+      this._ptrs[e.pointerId] = p;
+      const pts = Object.values(this._ptrs);
+      const z = this.zoom;
+      if (pts.length === 2) {
+        const [a, b] = pts;
+        this._gesture = {
+          type: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+          m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, s0: z.scale, x0: z.x, y0: z.y, moved: true,
+        };
+      } else if (pts.length === 1) {
+        this._gesture = { type: "drag", sx: p.x, sy: p.y, x0: z.x, y0: z.y, moved: false, t: Date.now() };
+      }
+    },
+
+    stageMove(e) {
+      if (!(e.pointerId in this._ptrs) || !this._gesture) return;
+      const p = this._stagePoint(e);
+      this._ptrs[e.pointerId] = p;
+      const g = this._gesture, z = this.zoom;
+      if (g.type === "pinch") {
+        const pts = Object.values(this._ptrs);
+        if (pts.length < 2) return;
+        const [a, b] = pts;
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const ns = Math.min(this.zoomMax, Math.max(1, g.s0 * d / g.d0));
+        z.x = m.x - (g.m0.x - g.x0) * (ns / g.s0);
+        z.y = m.y - (g.m0.y - g.y0) * (ns / g.s0);
+        z.scale = ns;
+        z.dragging = true;
+        this.zoomClamp();
+        return;
+      }
+      const dx = p.x - g.sx, dy = p.y - g.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 6) g.moved = true;
+      if (z.scale > 1.01 && g.moved) {
+        z.x = g.x0 + dx;
+        z.y = g.y0 + dy;
+        z.dragging = true;
+        this.zoomClamp();
+      }
+    },
+
+    stageUp(e) {
+      if (!(e.pointerId in this._ptrs)) return;
+      const p = this._stagePoint(e);
+      delete this._ptrs[e.pointerId];
+      const g = this._gesture;
+      const left = Object.values(this._ptrs);
+      if (g && g.type === "pinch") {
+        // One finger still down: continue as a pan from where it is now.
+        this._gesture = left.length === 1
+          ? { type: "drag", sx: left[0].x, sy: left[0].y, x0: this.zoom.x, y0: this.zoom.y, moved: true, t: Date.now() }
+          : null;
+        if (!left.length) this.zoom.dragging = false;
+        return;
+      }
+      this._gesture = null;
+      this.zoom.dragging = false;
+      if (!g) return;
+      const dx = p.x - g.sx, dy = p.y - g.sy;
+      if (g.moved) {
+        if (this.zoom.scale <= 1.01) {
+          if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.3) this.viewerStep(dx < 0 ? 1 : -1);
+          else if (dy > 90 && dy > Math.abs(dx) * 1.3) this.closeLightbox();
+        }
+        return;
+      }
+      // A tap: two within 300 ms (and close together) zoom; a lone tap plays/pauses a video.
+      // (A mouse double-click zooms through the dblclick handler instead.)
+      const now = Date.now();
+      const last = this._lastTap;
+      if (this._ptrType !== "mouse" && last && now - last.t < 300 && Math.hypot(p.x - last.x, p.y - last.y) < 30) {
+        clearTimeout(this._tapTimer);
+        this._lastTap = null;
+        if (this.zoom.scale > 1.01) this.zoomReset(); else this.zoomAt(p.x, p.y, 2.5);
+        return;
+      }
+      this._lastTap = { t: now, x: p.x, y: p.y };
+      clearTimeout(this._tapTimer);
+      if (this.lightboxMode === "video" && this.lightboxEvent && this.lightboxEvent.has_video) {
+        this._tapTimer = setTimeout(() => this.videoToggle(), 300);
+      }
+    },
+
+    mediaLoaded(e) {
+      const t = e.target;
+      this.media = { w: t.naturalWidth || t.videoWidth || 0, h: t.naturalHeight || t.videoHeight || 0 };
+      if (t.tagName === "VIDEO") {
+        this.video.duration = t.duration || 0;
+        this.video.muted = t.muted;
+        this.video.playing = !t.paused;
+      }
+      this.zoomClamp();
+    },
+
+    // ---- Viewer: video controls ----
+
+    _videoEl() {
+      return this.$refs.stage ? this.$refs.stage.querySelector("video") : null;
+    },
+
+    videoTick() {
+      const v = this._videoEl();
+      if (v) { this.video.time = v.currentTime; this.video.duration = v.duration || this.video.duration; }
+    },
+
+    videoToggle() {
+      const v = this._videoEl();
+      if (!v) return;
+      if (v.paused) v.play().catch(() => {}); else v.pause();
+    },
+
+    videoSeek(value) {
+      const v = this._videoEl();
+      if (v) { v.currentTime = Number(value); this.video.time = v.currentTime; }
+    },
+
+    videoRate() {
+      const rates = [1, 2, 4, 0.5];
+      const v = this._videoEl();
+      const next = rates[(rates.indexOf(this.video.rate) + 1) % rates.length];
+      this.video.rate = next;
+      if (v) v.playbackRate = next;
+    },
+
+    videoMute() {
+      const v = this._videoEl();
+      if (v) v.muted = !v.muted;
+    },
+
+    fmtClock(sec) {
+      if (!isFinite(sec) || sec < 0) sec = 0;
+      const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+      return `${m}:${String(s).padStart(2, "0")}`;
     },
 
     // A sighting is just {object_label, description} in this universal model -- no per-type

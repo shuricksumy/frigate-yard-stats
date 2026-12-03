@@ -1122,3 +1122,109 @@ input:disabled, select:disabled {
 .qm-action-title { font-weight: 700; font-size: 0.95rem; }
 .qm-action-sub { font-size: 0.75rem; opacity: 0.85; }
 .qm-result { margin: 10px 0 0; font-size: 0.85rem; color: #6fd88a; }
+
+/* ---- Viewer (event / visit / search result) ----
+   Phone: full screen, media on top, details scroll underneath. Wide screen: media left, details
+   in a 380px side panel. The stage zooms and pans (see app.js "Viewer: zoom and pan"). */
+body.viewer-open { overflow: hidden; }
+.viewer {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; flex-direction: column;
+  background: #08090b;
+  height: 100vh; height: 100dvh;
+  color: var(--text);
+}
+.viewer-bar {
+  flex: none; display: flex; align-items: center; gap: 8px; margin: 0;
+  padding: 8px 10px; padding-top: max(8px, env(safe-area-inset-top));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.viewer-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.viewer-title strong { font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: capitalize; }
+.viewer-title span { font-size: 0.75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-icon {
+  flex: none; display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0;
+  border-radius: 50%; background: rgba(255, 255, 255, 0.07); color: #fff; border: 0;
+  font-size: 1.25rem; line-height: 1; text-decoration: none; cursor: pointer;
+}
+.viewer-icon:hover { background: rgba(255, 255, 255, 0.14); }
+.viewer-seg { flex: none; display: inline-flex; background: rgba(255, 255, 255, 0.07); border-radius: 19px; padding: 3px; }
+.viewer-seg button { background: none; color: var(--muted); border-radius: 16px; padding: 6px 12px; font-size: 0.8rem; }
+.viewer-seg button.active { background: var(--accent); color: #fff; }
+
+.viewer-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.viewer-stage {
+  position: relative; flex: 1 1 auto; min-height: 42vh; overflow: hidden;
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: zoom-in;
+  background: #000;
+}
+.viewer-stage.zoomed { cursor: grab; }
+.viewer-stage.dragging { cursor: grabbing; }
+.zoom-layer { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+.zoom-layer img, .zoom-layer video {
+  width: 100%; height: 100%; object-fit: contain; display: block;
+  -webkit-user-drag: none; pointer-events: none;
+}
+.viewer-no-media { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); font-size: 0.9rem; }
+
+.viewer-nav {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 44px; height: 64px; padding: 0; border-radius: 10px;
+  background: rgba(0, 0, 0, 0.45); color: #fff; font-size: 2rem; line-height: 1; border: 0;
+  opacity: 0.75; transition: opacity 0.15s, background 0.15s;
+}
+.viewer-nav:hover { opacity: 1; background: rgba(0, 0, 0, 0.7); }
+.viewer-nav.prev { left: 10px; }
+.viewer-nav.next { right: 10px; }
+
+.zoom-ctl {
+  position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center;
+  background: rgba(0, 0, 0, 0.6); border-radius: 22px; padding: 3px;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.zoom-ctl button { background: none; color: #fff; width: 36px; height: 36px; padding: 0; border-radius: 50%; font-size: 1.2rem; line-height: 1; }
+.zoom-ctl button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.zoom-ctl .zoom-pct { width: auto; min-width: 54px; padding: 0 6px; font-size: 0.8rem; border-radius: 16px; font-variant-numeric: tabular-nums; }
+.viewer-counter {
+  position: absolute; left: 12px; bottom: 14px; padding: 4px 10px; border-radius: 12px;
+  background: rgba(0, 0, 0, 0.55); font-size: 0.75rem; color: #ddd; font-variant-numeric: tabular-nums;
+}
+.viewer-hint {
+  position: absolute; left: 50%; top: 16px; transform: translateX(-50%);
+  padding: 7px 14px; border-radius: 16px; background: rgba(0, 0, 0, 0.7); font-size: 0.8rem; white-space: nowrap;
+  pointer-events: none;
+}
+
+.video-bar {
+  flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  background: #111317; border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+.vb-btn { flex: none; background: rgba(255, 255, 255, 0.07); color: #fff; border: 0; height: 32px; min-width: 32px; padding: 0 8px; border-radius: 16px; font-size: 0.8rem; }
+.vb-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.vb-rate { font-variant-numeric: tabular-nums; min-width: 40px; }
+.vb-time { flex: none; font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 34px; text-align: center; }
+.vb-seek { flex: 1; min-width: 60px; padding: 0; accent-color: var(--accent); background: none; border: 0; }
+
+.viewer-side {
+  flex: 0 0 auto; max-height: 40vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: var(--card); border-top: 1px solid var(--border);
+  padding: 10px 14px; padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.viewer-side .lightbox-back-bar { max-width: none; padding: 0 0 8px; background: none; border: 0; }
+.viewer-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.viewer-sections { display: flex; flex-direction: column; gap: 10px; }
+.viewer-section h4 { margin: 0 0 4px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.viewer-section p { margin: 0; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
+.viewer-section.summary { padding: 10px 12px; border-radius: 8px; background: rgba(79, 140, 255, 0.08); border: 1px solid rgba(79, 140, 255, 0.2); }
+.viewer-side > .viewer-section { margin-top: 12px; }
+.viewer-empty { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.viewer-keys { margin: 14px 0 0; font-size: 0.72rem; color: #6b727d; }
+@media (pointer: coarse) { .viewer-keys { display: none; } .viewer-nav { display: none; } }
+
+@media (min-width: 900px) {
+  .viewer-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr) auto; }
+  .viewer-stage { grid-column: 1; grid-row: 1; min-height: 0; }
+  .video-bar { grid-column: 1; grid-row: 2; }
+  .viewer-side { grid-column: 2; grid-row: 1 / span 2; max-height: none; border-top: 0; border-left: 1px solid var(--border); padding: 16px 18px; }
+  .viewer-section p { font-size: 0.92rem; }
+}

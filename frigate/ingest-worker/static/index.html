@@ -145,8 +145,8 @@
 
     <template x-if="viewMode === 'events'">
       <div class="grid" x-show="!loading">
-        <template x-for="event in events" :key="event.id">
-          <div class="card" :class="{ clickable: isOpenable(event) }" @click="isOpenable(event) && openLightbox(event)">
+        <template x-for="(event, i) in events" :key="event.id">
+          <div class="card" :class="{ clickable: isOpenable(event) }" @click="isOpenable(event) && openAt(i)">
             <img x-show="event.has_image || event.has_video" :src="thumbnailUrl(event.id)" loading="lazy" alt="event thumbnail">
             <div class="no-image" x-show="!event.has_image && !event.has_video">
               <span x-show="event.ai_status === 'done'">media cleared — click for description</span>
@@ -167,8 +167,8 @@
 
     <template x-if="viewMode === 'visits'">
       <div class="grid" x-show="!loading">
-        <template x-for="visit in visits" :key="visit.id">
-          <div class="card" :class="{ clickable: isOpenable(visit) }" @click="isOpenable(visit) && openVisitLightbox(visit)">
+        <template x-for="(visit, i) in visits" :key="visit.id">
+          <div class="card" :class="{ clickable: isOpenable(visit) }" @click="isOpenable(visit) && openAt(i)">
             <img x-show="visit.has_image || visit.has_video" :src="visitThumbnailUrl(visit.id)" loading="lazy" alt="visit thumbnail">
             <div class="no-image" x-show="!visit.has_image && !visit.has_video">
               <span x-show="visit.ai_status === 'done'">media cleared — click for description</span>
@@ -190,8 +190,8 @@
 
     <template x-if="viewMode === 'search'">
       <div class="grid" x-show="!loading">
-        <template x-for="result in searchResults" :key="result.kind + '-' + result.id">
-          <div class="card" :class="{ clickable: isOpenable(result) }" @click="isOpenable(result) && openSearchResult(result)">
+        <template x-for="(result, i) in searchResults" :key="result.kind + '-' + result.id">
+          <div class="card" :class="{ clickable: isOpenable(result) }" @click="isOpenable(result) && openAt(i)">
             <img x-show="result.has_image || result.has_video"
                  :src="result.kind === 'visit' ? visitThumbnailUrl(result.id) : thumbnailUrl(result.id)"
                  loading="lazy" alt="result thumbnail">
@@ -219,86 +219,117 @@
     </div>
   </div>
 
-  <!-- Lightbox: video by default when available, image as a last resort -- toggle buttons
-       (Video/Image) let you switch whenever both are available. -->
-  <div class="modal-backdrop" x-show="lightboxEvent" @click.self="closeLightbox()" style="display:none">
-    <div class="modal lightbox">
-      <div class="lightbox-controls">
-        <div class="lightbox-toggle" x-show="lightboxEvent && lightboxEvent.has_video && lightboxEvent.has_image" style="display:none">
-          <button x-show="lightboxEvent && lightboxEvent.has_video" :class="{ active: lightboxMode === 'video' }" @click="lightboxMode = 'video'">Video</button>
-          <button x-show="lightboxEvent && lightboxEvent.has_image" :class="{ active: lightboxMode === 'image' }" @click="lightboxMode = 'image'">Image</button>
+  <!-- Viewer (the "lightbox"): full screen on a phone, media + details side by side on a wide
+       screen. The media stage zooms and pans -- pinch, double-tap/double-click, mouse wheel or the
+       +/- buttons -- for the still image AND the video (custom controls sit outside the zoomed
+       layer so they stay usable). Swipe or arrow keys step through the cards of the current list;
+       swipe down or Esc closes. -->
+  <div class="viewer" x-show="lightboxEvent" x-ref="viewer" style="display:none"
+       @keydown.window="lightboxEvent && viewerKey($event)" @resize.window="lightboxEvent && zoomClamp()">
+    <header class="viewer-bar">
+      <button class="viewer-icon" @click="closeLightbox()" title="Close (Esc)" aria-label="Close">&times;</button>
+      <div class="viewer-title">
+        <strong x-text="viewerTitle()"></strong>
+        <span x-text="viewerSubtitle()"></span>
+      </div>
+      <div class="viewer-seg" x-show="lightboxEvent && lightboxEvent.has_video && lightboxEvent.has_image">
+        <button :class="{ active: lightboxMode === 'video' }" @click="setViewerMode('video')">Video</button>
+        <button :class="{ active: lightboxMode === 'image' }" @click="setViewerMode('image')">Photo</button>
+      </div>
+      <a class="viewer-icon" x-show="lightboxEvent && (lightboxEvent.has_image || lightboxEvent.has_video)"
+         :href="lightboxDownloadUrl()" :download="lightboxDownloadFilename()" title="Download" aria-label="Download">&#8681;</a>
+      <button class="viewer-icon" x-show="fullscreenSupported" @click="toggleFullscreen()" title="Full screen (F)" aria-label="Full screen">&#x26F6;</button>
+    </header>
+
+    <div class="viewer-body">
+      <div class="viewer-stage" x-ref="stage" :class="{ zoomed: zoom.scale > 1.01, dragging: zoom.dragging }"
+           @pointerdown="stageDown($event)" @pointermove="stageMove($event)"
+           @pointerup="stageUp($event)" @pointercancel="stageUp($event)"
+           @wheel.prevent="stageWheel($event)" @dblclick.prevent="zoomToggleAt($event)">
+        <div class="zoom-layer" :style="zoomTransform()">
+          <template x-if="lightboxEvent && lightboxEvent.has_video && lightboxMode === 'video'">
+            <video x-ref="video" :src="lightboxVideoUrl()" autoplay muted playsinline loop
+                   @loadedmetadata="mediaLoaded($event)" @timeupdate="videoTick()" @play="video.playing = true"
+                   @pause="video.playing = false" @volumechange="video.muted = $event.target.muted"></video>
+          </template>
+          <template x-if="lightboxEvent && lightboxEvent.has_image && (lightboxMode === 'image' || !lightboxEvent.has_video)">
+            <img :src="lightboxImageUrl()" alt="event image" draggable="false" @load="mediaLoaded($event)">
+          </template>
         </div>
-        <div class="lightbox-action-buttons">
-          <a class="download" x-show="lightboxEvent" style="display:none" :href="lightboxDownloadUrl()" :download="lightboxDownloadFilename()" title="Download">&#8681;</a>
-          <button class="close" @click="closeLightbox()">&times;</button>
+        <div class="viewer-no-media" x-show="lightboxEvent && !lightboxEvent.has_image && !lightboxEvent.has_video">
+          No media -- likely cleared by a retention purge. The AI description is kept.
         </div>
+
+        <button class="viewer-nav prev" x-show="viewerHasPrev()" @click.stop="viewerStep(-1)" @pointerdown.stop aria-label="Previous">&lsaquo;</button>
+        <button class="viewer-nav next" x-show="viewerHasNext()" @click.stop="viewerStep(1)" @pointerdown.stop aria-label="Next">&rsaquo;</button>
+
+        <div class="zoom-ctl" @pointerdown.stop @dblclick.stop x-show="lightboxEvent && (lightboxEvent.has_image || lightboxEvent.has_video)">
+          <button @click="zoomBy(1 / 1.5)" :disabled="zoom.scale <= 1.01" aria-label="Zoom out">&minus;</button>
+          <button class="zoom-pct" @click="zoomReset()" title="Fit (0)" x-text="Math.round(zoom.scale * 100) + '%'"></button>
+          <button @click="zoomBy(1.5)" :disabled="zoom.scale >= zoomMax - 0.01" aria-label="Zoom in">+</button>
+        </div>
+        <div class="viewer-hint" x-show="viewerHint" x-transition.opacity x-text="viewerHint"></div>
+        <div class="viewer-counter" x-show="lightboxIndex !== null && currentList().length > 1"
+             x-text="(lightboxIndex + 1) + ' / ' + currentList().length"></div>
       </div>
-      <template x-if="lightboxEvent && lightboxEvent.has_video && lightboxMode === 'video'">
-        <video controls autoplay :src="lightboxVideoUrl()"></video>
-      </template>
-      <template x-if="lightboxEvent && lightboxEvent.has_image && (lightboxMode === 'image' || !lightboxEvent.has_video)">
-        <img :src="lightboxImageUrl()" alt="event full image">
-      </template>
-      <!-- A row can still be openable with no media left at all (a retention purge clears
-           crop_image_base64/video_path but keeps the row and its AI analysis text) -- show a
-           placeholder instead of a broken image/video. -->
-      <div class="lightbox-no-media" x-show="lightboxEvent && !lightboxEvent.has_image && !lightboxEvent.has_video" style="display:none">
-        No media available — likely cleared by a retention purge. AI analysis below is still preserved.
+
+      <!-- Video controls: outside the zoom layer, so they never scale or scroll away. -->
+      <div class="video-bar" x-show="lightboxEvent && lightboxEvent.has_video && lightboxMode === 'video'">
+        <button class="vb-btn" @click="videoToggle()" :aria-label="video.playing ? 'Pause' : 'Play'" x-text="video.playing ? '❚❚' : '▶'"></button>
+        <span class="vb-time" x-text="fmtClock(video.time)"></span>
+        <input class="vb-seek" type="range" min="0" :max="video.duration || 0" step="0.05" :value="video.time"
+               @input="videoSeek($event.target.value)" aria-label="Seek">
+        <span class="vb-time" x-text="fmtClock(video.duration)"></span>
+        <button class="vb-btn vb-rate" @click="videoRate()" title="Playback speed" x-text="video.rate + '×'"></button>
+        <button class="vb-btn" @click="videoMute()" :aria-label="video.muted ? 'Unmute' : 'Mute'" x-text="video.muted ? '🔇' : '🔊'"></button>
       </div>
-      <!-- Only shown after drilling into one of a visit's own "Connected events" -- not gated on
-           that event's own ai_status (unlike .lightbox-info below), since the way back should
-           still be available even if this particular connected event hasn't been analyzed yet. -->
-      <div class="lightbox-back-bar" x-show="lightboxParentVisit" style="display:none">
-        <button type="button" class="link-button" @click="backToVisit()">&larr; Back to alert</button>
-      </div>
-      <div class="lightbox-info" x-show="lightboxEvent && (lightboxEvent.visitId || lightboxEvent.ai_status === 'done')" style="display:none">
+
+      <aside class="viewer-side">
+        <div class="lightbox-back-bar" x-show="lightboxParentVisit">
+          <button type="button" class="link-button" @click="backToVisit()">&larr; Back to the visit</button>
+        </div>
+        <div class="viewer-meta">
+          <span class="badge" :class="'ai-' + (lightboxEvent && lightboxEvent.ai_status)" x-show="lightboxEvent && lightboxEvent.ai_status"
+                x-text="'ai: ' + (lightboxEvent && lightboxEvent.ai_status)"></span>
+          <span class="badge" x-show="lightboxEvent && lightboxEvent.has_video">video</span>
+          <span class="badge" x-show="lightboxEvent && lightboxEvent.visitId">visit</span>
+        </div>
         <p class="lightbox-info-loading" x-show="lightboxLoading">Loading AI analysis…</p>
         <template x-if="!lightboxLoading">
-          <!-- visit_summary_worker.py's synthesized account of the whole visit, once it's
-               enabled and has finished -- shown above the per-event groups below since it's the
-               "what happened overall" summary, not one more individual sighting. Visits only;
-               null for a plain event. -->
-          <div class="lightbox-info-group lightbox-visit-summary" x-show="lightboxVisitSummary">
-            <h4>Visit summary</h4>
-            <p x-text="lightboxVisitSummary"></p>
+          <div class="viewer-sections">
+            <!-- visit_summary_worker.py's synthesized account of the whole visit (visits only). -->
+            <section class="viewer-section summary" x-show="lightboxVisitSummary">
+              <h4>Visit summary</h4>
+              <p x-text="lightboxVisitSummary"></p>
+            </section>
+            <!-- One block per sighting: a plain event has at most one; a visit one per object type. -->
+            <template x-for="group in lightboxGroups" :key="group.title + JSON.stringify(group.fields)">
+              <section class="viewer-section">
+                <h4 x-text="group.title"></h4>
+                <template x-for="[label, value] in group.fields" :key="label">
+                  <p x-text="value"></p>
+                </template>
+              </section>
+            </template>
+            <p class="viewer-empty" x-show="!lightboxVisitSummary && !lightboxGroups.length"
+               x-text="lightboxEvent && lightboxEvent.ai_status !== 'done' && !lightboxEvent.visitId ? 'No AI description yet (' + lightboxEvent.ai_status + ').' : 'No AI description.'"></p>
           </div>
         </template>
-        <template x-if="!lightboxLoading">
-          <!-- One block per sighting -- a plain event has at most one; a visit can have several
-               (e.g. a car and a person grouped into the same real-world activity). -->
-          <template x-for="group in lightboxGroups" :key="group.title + JSON.stringify(group.fields)">
-            <div class="lightbox-info-group">
-              <h4 x-show="lightboxGroups.length > 1" x-text="group.title"></h4>
-              <dl>
-                <template x-for="[label, value] in group.fields" :key="label">
-                  <div class="lightbox-info-row">
-                    <dt x-text="label"></dt>
-                    <dd x-text="value"></dd>
-                  </div>
-                </template>
-              </dl>
-            </div>
-          </template>
-        </template>
-      </div>
-      <!-- Every raw_event this visit grouped together (Frigate's own review/tracker grouping),
-           not just the deduped AI-analyzed sighting(s) above -- click one to open its own
-           per-event lightbox. Stays visible (and usable as a nav bar) whether the currently open
-           item is the visit's own representative or one of its connected events already drilled
-           into -- gated on lightboxVisitId, not lightboxEvent.visitId, for exactly that reason.
-           Visits only; a plain event opened outside any visit context has no strip at all. -->
-      <div class="lightbox-connected-events" x-show="lightboxEvent && lightboxVisitId && lightboxConnectedEvents.length > 0" style="display:none">
-        <h4>Connected events (<span x-text="lightboxConnectedEvents.length"></span>)</h4>
-        <div class="connected-events-strip">
-          <template x-for="ev in lightboxConnectedEvents" :key="ev.id">
-            <div class="connected-event-card" :class="{ active: lightboxEvent && ev.id === lightboxEvent.id }" @click="openConnectedEvent(ev)">
-              <img :src="thumbnailUrl(ev.id)" :alt="ev.objects" loading="lazy">
-              <span class="connected-event-ts" x-text="formatTsWithDuration(ev.start_ts, ev.end_ts)"></span>
-              <span class="badge" :class="'ai-' + ev.ai_status" x-text="ev.ai_status"></span>
-            </div>
-          </template>
-        </div>
-      </div>
+        <!-- Every raw_event the visit grouped (Frigate's own review grouping); click one to open it. -->
+        <section class="viewer-section" x-show="lightboxEvent && lightboxVisitId && lightboxConnectedEvents.length > 0">
+          <h4>Connected events (<span x-text="lightboxConnectedEvents.length"></span>)</h4>
+          <div class="connected-events-strip">
+            <template x-for="ev in lightboxConnectedEvents" :key="ev.id">
+              <div class="connected-event-card" :class="{ active: lightboxEvent && ev.id === lightboxEvent.id }" @click="openConnectedEvent(ev)">
+                <img :src="thumbnailUrl(ev.id)" :alt="ev.objects" loading="lazy">
+                <span class="connected-event-ts" x-text="formatTsWithDuration(ev.start_ts, ev.end_ts)"></span>
+                <span class="badge" :class="'ai-' + ev.ai_status" x-text="ev.ai_status"></span>
+              </div>
+            </template>
+          </div>
+        </section>
+        <p class="viewer-keys">Pinch, double-tap or scroll to zoom · drag to pan · swipe or ←/→ for next · Esc to close</p>
+      </aside>
     </div>
   </div>
 

@@ -42,7 +42,8 @@ footage) — just to show the UI itself in motion. Same recording as an
   HTML report generation, plus the AI-stage queue mechanics the internal stage uses and n8n or any
   other caller can use instead) and a natural-language
   Q&A workflow sit on top. The static web report UI shown above (`/ui`, no build step) browses the
-  same data — Events or Visits view, filters, a media lightbox with video/image toggle.
+  same data — Events or Visits view, filters, and a full-screen media viewer with pinch/double-tap/wheel zoom on
+  photos and video, swipe or arrow keys between cards.
 - A configurable retention sweep deletes data (DB rows and any stored video files) past a set age
   (default 12 months) automatically, plus an ad-hoc purge API for a caller-chosen cutoff.
 - An admin dashboard (`/ui/admin`) in five tabs: a read-only **Overview** (subsystem status,

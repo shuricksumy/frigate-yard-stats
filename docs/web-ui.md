@@ -63,7 +63,7 @@ implies AI analysis exists.
 
 Results are a flat, ranked grid — most relevant first, no "page 2" concept — spanning both
 per-event sightings and per-visit summaries together (there's no separate toggle for
-"just events" or "just visits" in the UI). Click a result to open the exact same lightbox the
+"just events" or "just visits" in the UI). Click a result to open the same viewer the
 Events/Visits tabs use, whether it's an event or a visit under the hood. If the embedding backend
 is unreachable or misconfigured, an error banner explains why instead of silently showing an empty
 grid. Each card shows a rough **match %** badge (hover for the exact cosine distance) — a
@@ -80,16 +80,36 @@ a **Precision (exact)** number field if you want to dial in the exact cutoff val
 
 ## Opening a card
 
-Click any card with media to open the lightbox. If more than one artifact is available for that
-row, toggle buttons switch between them:
+Click any card to open the viewer (the "lightbox"). On a phone it fills the screen: media on top,
+details below. On a wide screen the media sits on the left and the details in a panel on the right.
 
-- **Video** — the stored clip, if `STORE_VIDEO_EVENTS`/`STORE_VIDEO_ALERTS` downloaded one — full
-  scrubber support (drag to any point), since it's served with range-request support.
-- **Image** — the still crop (for a visit, the representative event's own crop — a visit has no
-  stored image artifact of its own).
+If a row has both artifacts, a **Video / Photo** switch in the top bar flips between them:
 
-Video opens by default when available, falling back to Image — the toggle button only appears
-when there's actually more than one to switch between.
+- **Video**: the stored clip, if `STORE_VIDEO_EVENTS`/`STORE_VIDEO_ALERTS` downloaded one. It
+  starts muted and looping, with its own control bar under the picture: play/pause, a seek
+  slider, the time, a speed button (1× → 2× → 4× → 0.5×) and mute. Range requests are supported,
+  so seeking works at any point.
+- **Photo**: the still crop. For a visit this is the representative event's own crop, since a
+  visit has no stored image of its own.
+
+Video opens by default when there is one; the switch only appears when there's something to
+switch to.
+
+**Zoom and pan work the same on the photo and the video:**
+
+| | Phone / tablet | Mouse / keyboard |
+|---|---|---|
+| Zoom | pinch, or double-tap a spot (again to reset) | scroll wheel, or double-click a spot; `+` / `-` / `0` |
+| Pan when zoomed | drag with one finger | drag |
+| Next / previous card | swipe left / right (when not zoomed) | `←` / `→`, or the side arrows |
+| Play / pause video | single tap | `Space` or `K` |
+| Close | swipe down (when not zoomed), or `×` | `Esc` |
+| Full screen | ⛶ button | `F` |
+
+The −/%/+ buttons in the bottom corner show the current zoom (up to 800%) and work everywhere.
+Zoom stays inside the picture's edges, so you can't lose it off-screen. A short hint about the
+gestures shows the first few times you open the viewer. Next/previous steps through the cards of
+whatever list you opened from (Events, Visits or Search results); the counter shows where you are.
 
 Below the media, once AI analysis has finished, you'll see the AI's description as a single line of
 plain text (whatever the VLM said in response to that object type's prompt — color/body
@@ -120,7 +140,7 @@ each time — whichever one is currently open gets a highlighted border. A "← 
 returns you to the visit's own representative view (its stored video, visit summary, and every
 linked sighting) whenever you want it.
 
-A download button next to the close button grabs whichever of video/image is currently on screen.
+The download button in the top bar grabs whichever of video/photo is currently on screen.
 
 ## What the badges mean
 
