@@ -313,3 +313,15 @@ CREATE TABLE IF NOT EXISTS yard_stats.hourly_summaries (
   UNIQUE (camera, object_type, hour_start)
 );
 CREATE INDEX IF NOT EXISTS idx_hourly_summaries_hour ON yard_stats.hourly_summaries (hour_start DESC);
+
+-- profiles.yaml versions saved from the admin page's Profile tab (profile_store.py): the file's
+-- previous content is stored here before every save, so a bad edit can be rolled back from the UI.
+-- Only the newest PROFILE_VERSIONS_KEEP rows are kept.
+CREATE TABLE IF NOT EXISTS yard_stats.profile_versions (
+  id SERIAL PRIMARY KEY,
+  content TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_profile_versions_created ON yard_stats.profile_versions (created_at DESC);

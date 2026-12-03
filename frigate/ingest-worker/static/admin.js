@@ -77,10 +77,39 @@ function adminApp() {
     reindexResult: "",
 
     requeuing: null,
+
+    // Queue manager (Queue tab) -- GET /admin/queue/preview, POST /admin/queue/apply.
+    qmStage: "raw_eventscrop",
+    qmStatuses: ["failed"],
+    qmAge: "any",
+    qmOlderN: null, qmOlderUnit: "60",
+    qmNewerN: null, qmNewerUnit: "60",
+    qmCamera: "",
+    qmObject: "",
+    qmPreview: null,
+    qmLoading: false,
+    qmBusy: false,
+    qmError: "",
+    qmResult: "",
+    _qmTimer: null,
+    _qmSeq: 0,
+    qmStatusOptions: [
+      { key: "failed", label: "Failed", help: "Ran out of attempts" },
+      { key: "retry", label: "Retrying", help: "Failed before, will be tried again" },
+      { key: "new", label: "Waiting", help: "Not picked up yet" },
+      { key: "skipped", label: "Skipped", help: "Closed without processing -- select to retry them" },
+    ],
+    qmAgeOptions: [
+      { key: "any", label: "Any age" },
+      { key: "60", label: "> 1 h" },
+      { key: "360", label: "> 6 h" },
+      { key: "1440", label: "> 1 day" },
+      { key: "10080", label: "> 7 days" },
+      { key: "43200", label: "> 30 days" },
+      { key: "custom", label: "Custom" },
+    ],
     requeueResult: {},
 
-    skippingFailed: null,
-    skipFailedResult: {},
 
     purgeDays: 60,
     // Three independently toggleable media categories (only meaningful while purgeDeleteAll is
@@ -164,7 +193,7 @@ function adminApp() {
     histSchedule: "",
     histStatus: "",
     histOffset: 0,
-    histLimit: 15,
+    histLimit: 50,
     histLoading: false,
     histError: "",
     histOpenId: null,
@@ -175,8 +204,24 @@ function adminApp() {
       { key: "queue", label: "Queue" },
       { key: "maintenance", label: "Maintenance" },
       { key: "reports", label: "Reports" },
+      { key: "profile", label: "Profile" },
     ],
     tab: "overview",
+
+    // Profile tab -- profiles.yaml editor (GET/PUT /admin/profile).
+    profile: null,          // {path, text, sha256, writable, restart_needed}
+    profileText: "",
+    profileCheck2: null,    // live validation of the editor text (POST /admin/profile/validate)
+    profileValidating: false,
+    _profileSeq: 0,
+    _profileTimer: null,
+    profileSaving: false,
+    profileRestarting: "",
+    profileNotice: "",
+    profileError: "",
+    profileShowDiff: false,
+    profileVersions: [],
+    profileVersionPick: "",
 
     fmtBytes,
     fmtNum,
@@ -184,6 +229,9 @@ function adminApp() {
     init() {
       this._tabFromHash();
       window.addEventListener("hashchange", () => this._tabFromHash());
+      window.addEventListener("beforeunload", (e) => {
+        if (this.profileDirty()) { e.preventDefault(); e.returnValue = ""; }
+      });
       this.fetchVersionInfo();
       const stored = getCookie(API_KEY_COOKIE);
       if (stored) {
@@ -214,6 +262,9 @@ function adminApp() {
         this.loadHourly();
         this.loadHistory();
       }
+      // Loaded once; never reloaded over unsaved edits.
+      if (this.tab === "profile" && !this.profileDirty()) this.loadProfile();
+      if (this.tab === "queue") this.qmRefresh(0);
     },
 
     // A small count next to a tab name when something there needs attention.
@@ -387,6 +438,57 @@ function adminApp() {
     histScheduleNames() {
       const groups = (this.aiReportConfig && this.aiReportConfig.groups) || [];
       return [...new Set(groups.flatMap((g) => g.schedules.map((s) => s.name)))].sort();
+    },
+
+    // The page's rows grouped by (window, schedule, report group), in the order they arrive
+    // (newest window first). Reports with something to read get a row each; the cameras whose
+    // window had no activity collapse into one "skipped" line, since they are most of the rows
+    // and carry no text.
+    histGroups() {
+      const groups = [];
+      const byKey = {};
+      for (const r of (this.hist ? this.hist.items : [])) {
+        const key = `${r.window_start}|${r.window_end}|${r.schedule_name}|${r.group_key}`;
+        let g = byKey[key];
+        if (!g) {
+          g = byKey[key] = {
+            key, window_start: r.window_start, window_end: r.window_end,
+            schedule_name: r.schedule_name, group_key: r.group_key, rows: [], skipped: [],
+          };
+          groups.push(g);
+        }
+        if (r.status === "skipped" && !r.report_text) g.skipped.push(r);
+        else g.rows.push(r);
+      }
+      for (const g of groups) {
+        const counts = {};
+        for (const r of g.rows.concat(g.skipped)) counts[r.status] = (counts[r.status] || 0) + 1;
+        g.counts = Object.entries(counts).map(([s, n]) => ({ status: s, n }));
+      }
+      return groups;
+    },
+
+    // histGroups() flattened into table lines: a heading per group, then its reports, then its
+    // collapsed skipped cameras.
+    histLines() {
+      const lines = [];
+      for (const g of this.histGroups()) {
+        lines.push({ kind: "head", key: "h" + g.key, g });
+        for (const r of g.rows) lines.push({ kind: "row", key: "r" + r.id, g, r });
+        if (g.skipped.length) lines.push({ kind: "skipped", key: "s" + g.key, g });
+      }
+      return lines;
+    },
+
+    histCameraLabel(camera) {
+      return camera === "*" ? "all cameras" : camera;
+    },
+
+    fmtDateTime(value) {
+      const tz = (this.aiReportConfig && this.aiReportConfig.timezone) || undefined;
+      return new Date(value).toLocaleString([], {
+        timeZone: tz, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      });
     },
 
     histStatusLabel(status) {
@@ -972,6 +1074,357 @@ function adminApp() {
       }
     },
 
+    // ---- Profile tab: profiles.yaml editor ----
+
+    async _send(method, path, body) {
+      const resp = await fetch(apiUrl(path), {
+        method, headers: this._headers(), body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (resp.status === 401) {
+        this.logout();
+        throw new Error("API key rejected");
+      }
+      let data = null;
+      try { data = await resp.json(); } catch (e) { /* empty body */ }
+      return { ok: resp.ok, status: resp.status, data };
+    },
+
+    async loadProfile() {
+      this.profileError = "";
+      try {
+        this.profile = await this._get("/admin/profile");
+        this.profileText = this.profile.text;
+        this.profileShowDiff = false;
+        this.validateProfileText();
+        this.loadProfileVersions();
+      } catch (e) {
+        this.profileError = "Failed to load profiles.yaml: " + e.message;
+      }
+    },
+
+    async loadProfileVersions() {
+      try {
+        this.profileVersions = (await this._get("/admin/profile/versions")).versions || [];
+      } catch (e) {
+        this.profileVersions = [];
+      }
+    },
+
+    async loadProfileVersion() {
+      const id = this.profileVersionPick;
+      this.profileVersionPick = "";
+      if (!id) return;
+      if (this.profileDirty() && !confirm("Replace your unsaved changes with this version?")) return;
+      try {
+        const v = await this._get("/admin/profile/versions/" + id);
+        this.profileText = v.content;
+        this.profileNotice = `Loaded version #${v.id} (the file as it was before the save of ${new Date(v.created_at).toLocaleString()}). Review it, then Save to restore it.`;
+        this.profileShowDiff = true;
+        this.validateProfileText();
+      } catch (e) {
+        this.profileError = "Failed to load version: " + e.message;
+      }
+    },
+
+    profileDirty() {
+      return !!this.profile && this.profileText !== this.profile.text;
+    },
+
+    profileCanSave() {
+      return !!this.profile && this.profile.writable && this.profileDirty() && !this.profileSaving
+        && !this.profileRestarting && !(this.profileCheck2 && this.profileCheck2.fatal);
+    },
+
+    onProfileInput() {
+      this.profileNotice = "";
+      clearTimeout(this._profileTimer);
+      this._profileTimer = setTimeout(() => this.validateProfileText(), 500);
+    },
+
+    async validateProfileText() {
+      const seq = ++this._profileSeq;
+      this.profileValidating = true;
+      try {
+        const r = await this._send("POST", "/admin/profile/validate", { text: this.profileText });
+        if (seq !== this._profileSeq) return;  // a newer check is on its way
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        this.profileCheck2 = r.data;
+      } catch (e) {
+        if (seq === this._profileSeq) this.profileError = "Validation failed: " + e.message;
+      } finally {
+        if (seq === this._profileSeq) this.profileValidating = false;
+      }
+    },
+
+    profileValidityText() {
+      const c = this.profileCheck2;
+      if (!c) return this.profileValidating ? "Checking…" : "Not checked";
+      if (c.fatal) return "Can't be used: " + (c.errors[0] ? (c.errors[0].line ? "line " + c.errors[0].line + " -- " : "") + "invalid YAML" : "invalid");
+      const parts = [];
+      if (c.errors.length) parts.push(c.errors.length + " error" + (c.errors.length > 1 ? "s" : ""));
+      if (c.warnings.length) parts.push(c.warnings.length + " warning" + (c.warnings.length > 1 ? "s" : ""));
+      return (parts.length ? parts.join(", ") : "Valid") + (this.profileValidating ? " · checking…" : "");
+    },
+
+    profileValidityClass() {
+      const c = this.profileCheck2;
+      if (!c) return "v-unknown";
+      if (c.fatal || c.errors.length) return "v-bad";
+      return c.warnings.length ? "v-warn" : "v-ok";
+    },
+
+    // The full multi-line message (with its caret excerpt) of a YAML syntax error.
+    profileSyntaxDetail() {
+      const c = this.profileCheck2;
+      const e = c && c.errors.find((x) => x.syntax);
+      return e ? e.message : "";
+    },
+
+    _profileIssuesByLine() {
+      const map = {};
+      const c = this.profileCheck2;
+      if (!c) return map;
+      for (const e of c.errors) if (e.line) (map[e.line] = map[e.line] || { kind: "err", msgs: [] }).msgs.push(e.syntax ? e.message.split("\n")[0] : e.message);
+      for (const w of c.warnings) if (w.line) {
+        const m = map[w.line] = map[w.line] || { kind: "warn", msgs: [] };
+        m.msgs.push(w.message);
+      }
+      return map;
+    },
+
+    profileLineCount() {
+      return this.profileText.split("\n").length;
+    },
+
+    profileLineClass(n) {
+      const m = this._profileIssuesByLine()[n];
+      return m ? "gl-" + m.kind : "";
+    },
+
+    profileLineTitle(n) {
+      const m = this._profileIssuesByLine()[n];
+      return m ? m.msgs.join("\n") : "";
+    },
+
+    // YAML colouring for the layer under the (transparent-text) textarea. Line-based and
+    // deliberately simple: comments, keys, quoted strings, numbers/booleans, anchors/aliases.
+    profileHighlighted() {
+      const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const issues = this._profileIssuesByLine();
+      const value = (v) => {
+        // split off a trailing comment (a " #" outside quotes)
+        let q = null, cut = -1;
+        for (let i = 0; i < v.length; i++) {
+          const ch = v[i];
+          if (q) { if (ch === q) q = null; continue; }
+          if (ch === '"' || ch === "'") q = ch;
+          else if (ch === "#" && (i === 0 || /\s/.test(v[i - 1]))) { cut = i; break; }
+        }
+        const body = cut >= 0 ? v.slice(0, cut) : v;
+        const comment = cut >= 0 ? v.slice(cut) : "";
+        const t = body.trim();
+        const lead = body.slice(0, body.length - body.trimStart().length);
+        const trail = body.slice(body.trimEnd().length);
+        const wrap = (cls) => esc(lead) + `<span class="${cls}">${esc(t)}</span>` + esc(trail);
+        let html;
+        const anchor = t.match(/^([&*][\w-]+)(.*)$/);
+        if (!t) html = esc(body);
+        else if (/^(["']).*\1$/.test(t)) html = wrap("y-str");
+        else if (/^(true|false|yes|no|on|off|null|~)$/i.test(t)) html = wrap("y-kw");
+        else if (/^-?\d+(\.\d+)?$/.test(t)) html = wrap("y-num");
+        else if (/^[|>][-+]?$/.test(t)) html = wrap("y-kw");
+        else if (anchor) html = esc(lead) + `<span class="y-anchor">${esc(anchor[1])}</span>` + esc(anchor[2]) + esc(trail);
+        else html = esc(body);
+        return html + (comment ? `<span class="y-comment">${esc(comment)}</span>` : "");
+      };
+      return this.profileText.split("\n").map((line, i) => {
+        let html;
+        const m = line.match(/^(\s*)(- +)?([^\s#'"][^:#]*?|"[^"]*"|'[^']*')(:)(?=\s|$)(.*)$/);
+        if (/^\s*#/.test(line)) html = `<span class="y-comment">${esc(line)}</span>`;
+        else if (m) html = esc(m[1]) + (m[2] ? `<span class="y-dash">${m[2]}</span>` : "")
+          + `<span class="y-key">${esc(m[3])}</span><span class="y-punct">:</span>` + value(m[5]);
+        else {
+          const d = line.match(/^(\s*)(- +)(.*)$/);
+          html = d ? esc(d[1]) + `<span class="y-dash">${d[2]}</span>` + value(d[3]) : value(line);
+        }
+        const iss = issues[i + 1];
+        return `<div class="hl-line${iss ? " hl-" + iss.kind : ""}">${html || "&#8203;"}</div>`;
+      }).join("");
+    },
+
+    syncProfileScroll() {
+      const ta = this.$refs.ta;
+      this.$refs.hl.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
+      this.$refs.gutter.scrollTop = ta.scrollTop;
+    },
+
+    onProfileKeydown(e) {
+      const ta = e.target;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (this.profileCanSave()) this.saveProfile(false);
+        return;
+      }
+      const start = ta.selectionStart, end = ta.selectionEnd, text = this.profileText;
+      const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+      if (e.key === "Tab") {
+        e.preventDefault();
+        if (e.shiftKey || start !== end) {
+          // indent / outdent every selected line by two spaces
+          const blockEnd = end > start && text[end - 1] === "\n" ? end - 1 : end;
+          const lines = text.slice(lineStart, blockEnd).split("\n");
+          const changed = lines.map((l) => e.shiftKey ? l.replace(/^ {1,2}/, "") : "  " + l).join("\n");
+          this._profileReplace(lineStart, blockEnd, changed, lineStart, lineStart + changed.length);
+        } else {
+          this._profileReplace(start, end, "  ", start + 2, start + 2);
+        }
+      } else if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        const line = text.slice(lineStart, start);
+        let indent = line.match(/^\s*/)[0];
+        if (/^\s*- /.test(line) && !/:\s*$/.test(line)) indent += "  ";  // inside a list item's mapping
+        if (/:\s*(#.*)?$/.test(line) || /:\s*[|>][-+]?\s*$/.test(line)) indent += "  ";
+        this._profileReplace(start, end, "\n" + indent, start + 1 + indent.length, start + 1 + indent.length);
+      }
+    },
+
+    _profileReplace(from, to, insert, selStart, selEnd) {
+      const ta = this.$refs.ta;
+      this.profileText = this.profileText.slice(0, from) + insert + this.profileText.slice(to);
+      ta.value = this.profileText;
+      ta.setSelectionRange(selStart, selEnd);
+      this.onProfileInput();
+    },
+
+    gotoProfileLine(line) {
+      if (!line) return;
+      const ta = this.$refs.ta;
+      const lines = this.profileText.split("\n");
+      let pos = 0;
+      for (let i = 0; i < line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
+      ta.focus();
+      ta.setSelectionRange(pos, pos + (lines[line - 1] || "").length);
+      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+      ta.scrollTop = Math.max(0, (line - 6) * lh);
+      this.syncProfileScroll();
+    },
+
+    // Line diff of the editor against the saved file: an LCS table, then unchanged runs longer
+    // than 6 lines collapsed to 3 lines of context either side.
+    profileDiff() {
+      if (!this.profile) return [];
+      const a = this.profile.text.split("\n"), b = this.profileText.split("\n");
+      const n = a.length, m = b.length;
+      if (n * m > 4000000) return [{ t: "gap", text: "File too large to compare." }];
+      const w = m + 1, L = new Uint16Array((n + 1) * w);
+      for (let i = n - 1; i >= 0; i--)
+        for (let j = m - 1; j >= 0; j--)
+          L[i * w + j] = a[i] === b[j] ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+      const out = [];
+      let i = 0, j = 0;
+      while (i < n || j < m) {
+        if (i < n && j < m && a[i] === b[j]) { out.push({ t: "same", a: i + 1, b: j + 1, text: a[i] }); i++; j++; }
+        else if (j < m && (i >= n || L[i * w + j + 1] >= L[(i + 1) * w + j])) { out.push({ t: "add", b: j + 1, text: b[j] }); j++; }
+        else { out.push({ t: "del", a: i + 1, text: a[i] }); i++; }
+      }
+      const res = [];
+      for (let k = 0; k < out.length;) {
+        if (out[k].t !== "same") { res.push(out[k++]); continue; }
+        let e = k;
+        while (e < out.length && out[e].t === "same") e++;
+        const run = out.slice(k, e), head = k === 0 ? 0 : 3, tail = e === out.length ? 0 : 3;
+        if (run.length > head + tail + 1) {
+          res.push(...run.slice(0, head));
+          res.push({ t: "gap", text: `··· ${run.length - head - tail} unchanged lines ···` });
+          res.push(...run.slice(run.length - tail));
+        } else res.push(...run);
+        k = e;
+      }
+      return res;
+    },
+
+    revertProfile() {
+      if (!confirm("Discard your unsaved changes?")) return;
+      this.profileText = this.profile.text;
+      this.profileNotice = "";
+      this.profileShowDiff = false;
+      this.validateProfileText();
+    },
+
+    async saveProfile(restart) {
+      this.profileError = "";
+      this.profileNotice = "";
+      await this.validateProfileText();
+      const c = this.profileCheck2;
+      if (c && c.fatal) return;
+      let allowErrors = false;
+      if (c && c.errors.length) {
+        if (!confirm(`profiles.yaml has ${c.errors.length} error(s). The service still starts, but those settings fall back to their defaults. Save anyway?`)) return;
+        allowErrors = true;
+      }
+      if (restart && !confirm("Save and restart the service now? Processing pauses for a few seconds.")) return;
+      this.profileSaving = true;
+      try {
+        const r = await this._send("PUT", "/admin/profile", {
+          text: this.profileText, base_sha256: this.profile.sha256, allow_errors: allowErrors, restart,
+        });
+        if (r.status === 409) {
+          this.profileError = "profiles.yaml was changed on disk (e.g. over SSH) after you opened it. "
+            + "Copy your edits somewhere, then reload the page to load the current file.";
+          return;
+        }
+        if (!r.ok) {
+          const d = r.data && r.data.detail;
+          if (d && typeof d === "object" && d.errors) { this.profileCheck2 = { ...d, differs_from_running: false }; throw new Error(d.message); }
+          throw new Error(typeof d === "string" ? d : "HTTP " + r.status);
+        }
+        const text = this.profileText.endsWith("\n") ? this.profileText : this.profileText + "\n";
+        this.profile = { ...this.profile, text, sha256: r.data.sha256, restart_needed: true };
+        this.profileText = text;
+        this.profileShowDiff = false;
+        this.loadProfileVersions();
+        if (r.data.restarting) this._waitForRestart();
+        else this.profileNotice = r.data.changed ? "Saved. Restart to apply it." : "No changes to save.";
+      } catch (e) {
+        this.profileError = "Save failed: " + e.message;
+      } finally {
+        this.profileSaving = false;
+      }
+    },
+
+    async restartService() {
+      if (!confirm("Restart the service now? Processing pauses for a few seconds.")) return;
+      const r = await this._send("POST", "/admin/restart");
+      if (!r.ok) { this.profileError = "Restart failed: HTTP " + r.status; return; }
+      this._waitForRestart();
+    },
+
+    // Wait for the service to go down and come back (/health is unauthenticated), then reload.
+    async _waitForRestart() {
+      const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+      const up = async () => {
+        try { return (await fetch(apiUrl("/health"), { cache: "no-store" })).ok; } catch (e) { return false; }
+      };
+      this.profileRestarting = "Restarting the service…";
+      const t0 = Date.now();
+      while (Date.now() - t0 < 10000 && await up()) await sleep(700);  // until it goes down
+      this.profileRestarting = "Waiting for the service to come back…";
+      while (Date.now() - t0 < 120000) {
+        if (await up()) {
+          await sleep(1500);
+          this.profileRestarting = "";
+          this.profileNotice = "Restarted with the saved profiles.yaml.";
+          await this.loadProfile();
+          this.refreshAll();
+          return;
+        }
+        await sleep(1500);
+      }
+      this.profileRestarting = "";
+      this.profileError = "The service hasn't come back after 2 minutes -- check `docker compose logs ingest-worker`. "
+        + "The container needs a restart policy (restart: unless-stopped) to come back on its own.";
+    },
+
     profileIssueText(issue) {
       if (issue.syntax) return issue.message;
       let where = issue.line ? "line " + issue.line : "";
@@ -1010,6 +1463,133 @@ function adminApp() {
       }
     },
 
+    // ---- Queue manager ----
+
+    qmStageObj() {
+      return this.stageList().find((st) => st.key === this.qmStage);
+    },
+
+    qmStageLabel() {
+      const st = this.qmStageObj();
+      return st ? st.label : "";
+    },
+
+    qmStageCounts() {
+      const st = this.qmStageObj();
+      return st ? st.counts : {};
+    },
+
+    qmSetStage(key) {
+      this.qmStage = key;
+      this.qmResult = "";
+      this.qmRefresh(0);
+    },
+
+    // From a stage's "Manage…" button: select it and scroll the manager into view.
+    qmOpen(key) {
+      this.qmSetStage(key);
+      this.$refs.qmCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+
+    qmToggleStatus(key) {
+      const has = this.qmStatuses.includes(key);
+      this.qmStatuses = has ? this.qmStatuses.filter((k) => k !== key) : [...this.qmStatuses, key];
+      this.qmResult = "";
+      this.qmRefresh(0);
+    },
+
+    qmOnlySkipped() {
+      return this.qmStatuses.length === 1 && this.qmStatuses[0] === "skipped";
+    },
+
+    qmStatusClass(status) {
+      return { failed: "hs-failed", retry: "hs-retry", new: "qs-new", skipped: "hs-no_text", processing: "hs-processing", done: "hs-done" }[status] || "";
+    },
+
+    // Query string shared by preview and apply.
+    _qmParams() {
+      const st = this.qmStageObj();
+      if (!st) return null;
+      const p = new URLSearchParams({ table: st.table, stage: st.stage, status: this.qmStatuses.join(",") });
+      if (this.qmAge === "custom") {
+        if (this.qmOlderN !== null && this.qmOlderN !== "") p.set("older_than_minutes", String(Math.round(this.qmOlderN * Number(this.qmOlderUnit))));
+        if (this.qmNewerN !== null && this.qmNewerN !== "") p.set("newer_than_minutes", String(Math.round(this.qmNewerN * Number(this.qmNewerUnit))));
+      } else if (this.qmAge !== "any") {
+        p.set("older_than_minutes", this.qmAge);
+      }
+      if (this.qmCamera) p.set("camera", this.qmCamera);
+      if (this.qmObject) p.set("object_type", this.qmObject);
+      return p;
+    },
+
+    qmRefresh(delay = 300) {
+      clearTimeout(this._qmTimer);
+      this._qmTimer = setTimeout(() => this._qmLoad(), delay);
+    },
+
+    async _qmLoad() {
+      if (!this.qmStatuses.length) {
+        this.qmPreview = null;
+        this.qmError = "Choose at least one status.";
+        return;
+      }
+      const p = this._qmParams();
+      if (!p) return;  // overview not loaded yet
+      const seq = ++this._qmSeq;
+      this.qmLoading = true;
+      try {
+        const d = await this._get("/admin/queue/preview?" + p);
+        if (seq !== this._qmSeq) return;
+        this.qmPreview = d;
+        this.qmError = "";
+      } catch (e) {
+        if (seq === this._qmSeq) this.qmError = "Preview failed: " + e.message;
+      } finally {
+        if (seq === this._qmSeq) this.qmLoading = false;
+      }
+    },
+
+    // Bar lists for the preview: by status, camera and object type (only the ones that split).
+    qmBreakdowns() {
+      const d = this.qmPreview;
+      if (!d) return [];
+      const make = (title, rows, clsFor, labelFor) => {
+        const max = Math.max(1, ...rows.map((r) => r.count));
+        return { title, rows: rows.map((r) => ({
+          key: String(r.key), label: labelFor ? labelFor(r.key) : (r.key || "—"), count: r.count,
+          pct: Math.max(2, Math.round((r.count / max) * 100)), cls: clsFor ? clsFor(r.key) : "qm-fill",
+        })) };
+      };
+      const out = [make("By status", d.by_status, (k) => "qm-fill " + this.qmStatusClass(k), (k) => this.statusWord(k))];
+      if (d.by_camera.length > 1) out.push(make("By camera", d.by_camera));
+      if (d.by_object.length > 1) out.push(make("By object type", d.by_object));
+      return out;
+    },
+
+    async qmApply(action) {
+      const d = this.qmPreview;
+      if (!d || !d.count) return;
+      const what = `${fmtNum(d.count)} ${this.qmStageLabel()} row${d.count === 1 ? "" : "s"}`;
+      const msg = action === "retry"
+        ? `Retry ${what}? They get a fresh set of attempts and are picked up on the next poll.`
+          + (d.beyond_max_age ? `\n\n${fmtNum(d.beyond_max_age)} of them are past the stage's max age and won't actually be processed.` : "")
+        : `Skip ${what}? They won't be processed. The rows themselves are kept, and you can retry them later from here (status "Skipped").`;
+      if (!confirm(msg)) return;
+      this.qmBusy = true;
+      this.qmResult = "";
+      try {
+        const r = await this._send("POST", "/admin/queue/apply?" + this._qmParams() + "&action=" + action);
+        if (!r.ok) throw new Error((r.data && r.data.detail) || "HTTP " + r.status);
+        this.qmResult = `${action === "retry" ? "Requeued" : "Skipped"} ${fmtNum(r.data.changed)} row${r.data.changed === 1 ? "" : "s"}.`;
+        await this.refreshAll();
+        this._qmLoad();
+      } catch (e) {
+        this.qmResult = "Failed: " + e.message;
+      } finally {
+        this.qmBusy = false;
+      }
+    },
+
     async requeueFailed(table, stage) {
       const key = table + stage;
       this.requeuing = key;
@@ -1024,27 +1604,6 @@ function adminApp() {
         this.requeueResult = { ...this.requeueResult, [key]: "Failed: " + e.message };
       } finally {
         this.requeuing = null;
-      }
-    },
-
-    // The other lever for the same 'failed' bucket -- some failures are permanent (bad media, a
-    // det_id Frigate no longer has) and just re-fail on the very next requeue, piling back into
-    // the same bucket. This marks anything failed for 7+ days as 'skipped' instead: terminal,
-    // never retried again, without deleting the row.
-    async skipFailedOlderThan(table, stage, days) {
-      const key = table + stage;
-      this.skippingFailed = key;
-      try {
-        const r = await fetch(apiUrl(`/admin/queue/skip-failed?table=${table}&stage=${stage}&days=${days}`), {
-          method: "POST", headers: this._headers(),
-        });
-        const d = await r.json();
-        this.skipFailedResult = { ...this.skipFailedResult, [key]: `Skipped ${d.skipped}` };
-        await this.refreshAll();
-      } catch (e) {
-        this.skipFailedResult = { ...this.skipFailedResult, [key]: "Failed: " + e.message };
-      } finally {
-        this.skippingFailed = null;
       }
     },
 

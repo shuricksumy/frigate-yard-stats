@@ -176,3 +176,32 @@ def test_mark_visit_video_retry_or_failed_fails_at_cap(conn_ok):
         assert row["video_attempt_count"] == 5
     finally:
         _cleanup(visit_id)
+
+
+def test_expire_old_video_backlog_skips_only_waiting_rows_past_max_age(conn_ok_expire):
+    import uuid as _uuid
+    tag = f"exp-{_uuid.uuid4()}"
+    old_id = db._execute(
+        """INSERT INTO yard_stats.visits (zone, cameras, camera_count, objects, start_ts, end_ts, video_status)
+           VALUES (%s, 'cam', 1, 'car', now() - interval '3 hours', now() - interval '3 hours', 'retry') RETURNING id""",
+        (tag + "-old",), fetch=True)[0]["id"]
+    new_id = db._execute(
+        """INSERT INTO yard_stats.visits (zone, cameras, camera_count, objects, start_ts, end_ts, video_status)
+           VALUES (%s, 'cam', 1, 'car', now(), now(), 'retry') RETURNING id""",
+        (tag + "-new",), fetch=True)[0]["id"]
+    try:
+        assert db.expire_old_video_backlog("visits", None) == 0
+        assert db.expire_old_video_backlog("visits", 1) >= 1
+        status = {r["id"]: r["video_status"] for r in db._execute(
+            "SELECT id, video_status FROM yard_stats.visits WHERE id IN (%s, %s)", (old_id, new_id), fetch=True)}
+        assert status == {old_id: "skipped", new_id: "retry"}
+    finally:
+        db._execute("DELETE FROM yard_stats.visits WHERE id IN (%s, %s)", (old_id, new_id))
+
+
+@pytest.fixture
+def conn_ok_expire():
+    try:
+        db.check_connection()
+    except Exception as exc:
+        pytest.skip(f"Postgres not reachable for integration test: {exc}")

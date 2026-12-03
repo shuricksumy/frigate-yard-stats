@@ -235,3 +235,10 @@ visit_summary: {enabled: true, chat_path: /x, prompt: p, timeout_seconds: 600, s
 reports: {enabled: true, chat_path: /x, timezone: UTC, timeout_seconds: 600, stale_minutes: 15}
 """
     assert pv.validate_text(text)["warnings"] == []
+
+
+def test_video_download_batch_longer_than_stale_window_warns():
+    _, warnings = pv.validate({"defaults": {"video_parallel_limit": 3, "video_download_timeout_seconds": 120}})
+    assert any("video_parallel_limit" in w["message"] and "stale_minutes" in w["message"] for w in warnings)
+    _, warnings = pv.validate({"defaults": {"video_parallel_limit": 1, "video_download_timeout_seconds": 120}})
+    assert not any("video_parallel_limit" in w["message"] for w in warnings)

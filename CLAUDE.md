@@ -1080,6 +1080,18 @@ it gets an "unknown key" warning (`tests/test_profile_validator.py` asserts that
 and reports `restart_needed` when the file on disk differs from what was loaded. The CLI form is
 `python profile_validator.py [path]`.
 
+**Profile tab (`profile_store.py`)**: the admin page's fifth tab edits the file itself.
+`GET /admin/profile` (text, sha256, `writable`, `restart_needed`), `POST /admin/profile/validate`
+(live check of unsaved text; `fatal` = the service couldn't start with it), `PUT /admin/profile`
+(422 when fatal, or when there are errors without `allow_errors`; 409 when the file's sha256 no
+longer matches `base_sha256`, i.e. it was edited on disk meanwhile; 403 on a read-only mount),
+`POST /admin/restart`, and `GET /admin/profile/versions[/{id}]`. The previous content goes to
+`yard_stats.profile_versions` (newest 50, consecutive duplicates skipped) before each save. The
+file is rewritten **in place** (`open("w")`), never temp-file-plus-rename: a single-file bind mount
+can't be renamed over (EBUSY), and a rename would detach the container from the host file.
+Restart = SIGTERM to the process after the response; `main.py` then exits 3 so Docker restarts it
+under any restart policy. The compose mount is writable for this (it used to be `:ro`).
+
 ### Per-object-type overrides (`profile_config.py`)
 
 A number of settings live entirely in `profiles.yaml`, not `.env` -- deliberately: these are all
@@ -1395,7 +1407,14 @@ Fix, three parts:
   Frigate is really down, the row is released with `db.release_crop_claim`/`release_video_claim`/
   `release_visit_video_claim` (status `retry`, attempt count unchanged). If the probe succeeds,
   the failure is counted as normal, so one permanently-bad row can't retry forever.
-`frigate_health_check: false` turns all of it off. `tests/conftest.py` disables the gate
+`frigate_health_check: false` turns all of it off.
+
+Also found on the same server afterwards: 99 visit-video rows requeued after the outage sat at
+`retry` forever, because the claim's `video_max_age_hours` clause never hands out a row past the
+cutoff. `db.expire_old_video_backlog` (called by `video_worker`/`alert_video_worker` before each
+claim) now marks such `new`/`retry` rows `skipped`. The validator also warns when
+`video_parallel_limit` x `video_download_timeout_seconds` reaches `stale_minutes`, since a claimed
+batch is downloaded one by one and would otherwise be reaped mid-download and fetched twice. `tests/conftest.py` disables the gate
 suite-wide (the test `FRIGATE_API_BASE` isn't reachable); `tests/test_frigate_health.py` covers it.
 
 #### `TELEGRAM_API_BASE_URL` -- optional self-hosted Local Bot API server
@@ -2267,6 +2286,16 @@ touching SQL -- a `raw_events` row can be requeued for `crop`/`video`/`ai`, a `v
 shows a "Requeue N failed" button next to any stage currently at 1+ failed, matching how this
 session's production incident (34 events failed on an embedding dimension mismatch) was actually
 resolved by hand over SSH before this button existed.
+
+**Queue manager** (Queue tab): `GET /admin/queue/preview` / `POST /admin/queue/apply?action=retry|skip`
+(`db.queue_preview`/`queue_apply`, same `_REQUEUE_TARGETS` whitelist) select rows by stage, a set
+of statuses, event age (`older_than_minutes`/`newer_than_minutes` on `start_ts` -- the clock the
+max-age settings use), camera and object type (visits: membership in the comma-joined `objects`).
+Selectable statuses are `new`/`retry`/`failed`/`skipped` only: `processing` belongs to the stale
+reaper and `done` is never redone (it would e.g. write a second sighting). The preview also counts
+rows past the stage's max-age cutoff (`beyond_max_age`), since retrying those is pointless. The UI
+replaced the per-stage "give up on failures older than 7 days" button (its endpoint,
+`/admin/queue/skip-failed`, is kept for API callers).
 
 **Embeddings backfill and retention purge are exposed as buttons too, reusing the existing
 endpoints** (`POST /embeddings/backfill?confirm=true&limit=200`, `POST /retention/purge`) -- both

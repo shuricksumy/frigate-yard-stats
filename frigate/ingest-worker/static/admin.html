@@ -233,13 +233,155 @@
     <!-- ================= QUEUE: re-run or give up on stuck work ================= -->
     <div x-show="tab === 'queue'">
 
+    <!-- ============ Queue manager: pick rows by stage/status/age/camera/type, then retry or skip ============ -->
+    <section class="admin-card qm" x-ref="qmCard">
+      <h2>Queue manager</h2>
+      <p class="status-line">Pick which rows to act on -- the preview on the right updates as you choose. Nothing changes until you press a button and confirm.</p>
+
+      <div class="qm-layout">
+        <div class="qm-form">
+          <div class="qm-step">
+            <div class="qm-step-title"><span class="qm-num">1</span> Stage</div>
+            <div class="qm-stages">
+              <template x-for="st in stageList()" :key="st.key">
+                <button class="qm-stage" :class="{ active: qmStage === st.key }" @click="qmSetStage(st.key)">
+                  <span class="qm-stage-name" x-text="st.label"></span>
+                  <span class="qm-stage-counts">
+                    <span class="qm-mini c-failed" x-show="st.counts.failed" x-text="fmtNum(st.counts.failed) + ' failed'"></span>
+                    <span class="qm-mini c-retry" x-show="st.counts.retry" x-text="fmtNum(st.counts.retry) + ' retrying'"></span>
+                    <span class="qm-mini c-new" x-show="st.counts.new" x-text="fmtNum(st.counts.new) + ' waiting'"></span>
+                    <span class="qm-mini" x-show="!st.counts.failed && !st.counts.retry && !st.counts.new">all clear</span>
+                  </span>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <div class="qm-step">
+            <div class="qm-step-title"><span class="qm-num">2</span> Rows in status</div>
+            <div class="qm-chips">
+              <template x-for="s in qmStatusOptions" :key="s.key">
+                <button class="qm-chip" :class="'c-' + s.key + (qmStatuses.includes(s.key) ? ' active' : '')"
+                        @click="qmToggleStatus(s.key)" :title="s.help">
+                  <i class="dot"></i><span x-text="s.label"></span>
+                  <span class="qm-chip-count" x-text="fmtNum(qmStageCounts()[s.key] || 0)"></span>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <div class="qm-step">
+            <div class="qm-step-title"><span class="qm-num">3</span> Event age</div>
+            <div class="seg qm-ages">
+              <template x-for="a in qmAgeOptions" :key="a.key">
+                <button :class="{ active: qmAge === a.key }" @click="qmAge = a.key; qmRefresh()" x-text="a.label"></button>
+              </template>
+            </div>
+            <div class="qm-custom" x-show="qmAge === 'custom'">
+              <span>older than</span>
+              <input type="number" min="0" x-model.number="qmOlderN" @input="qmRefresh()" placeholder="any">
+              <select x-model="qmOlderUnit" @change="qmRefresh()"><option value="60">hours</option><option value="1440">days</option><option value="1">minutes</option></select>
+              <span>and newer than</span>
+              <input type="number" min="0" x-model.number="qmNewerN" @input="qmRefresh()" placeholder="any">
+              <select x-model="qmNewerUnit" @change="qmRefresh()"><option value="60">hours</option><option value="1440">days</option><option value="1">minutes</option></select>
+            </div>
+          </div>
+
+          <div class="qm-step">
+            <div class="qm-step-title"><span class="qm-num">4</span> Narrow down <span class="status-line inline">(optional)</span></div>
+            <div class="filter-bar qm-narrow">
+              <label class="filter-field">
+                <span class="filter-label">Camera</span>
+                <select x-model="qmCamera" @change="qmRefresh()">
+                  <option value="">All cameras</option>
+                  <template x-for="c in cameras" :key="c"><option :value="c" x-text="c"></option></template>
+                </select>
+              </label>
+              <label class="filter-field">
+                <span class="filter-label">Object type</span>
+                <select x-model="qmObject" @change="qmRefresh()">
+                  <option value="">All types</option>
+                  <template x-for="t in objectTypes" :key="t"><option :value="t" x-text="t"></option></template>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="qm-preview" :class="{ loading: qmLoading }">
+          <p class="bad-text" x-show="qmError" x-text="qmError"></p>
+          <template x-if="qmPreview">
+            <div>
+              <div class="qm-big">
+                <span class="qm-big-num" x-text="fmtNum(qmPreview.count)"></span>
+                <span class="qm-big-label" x-text="(qmPreview.count === 1 ? 'row matches' : 'rows match') + ' · ' + qmStageLabel()"></span>
+              </div>
+              <p class="status-line" x-show="qmPreview.count" x-text="'Events from ' + fmtDateTime(qmPreview.oldest) + ' to ' + fmtDateTime(qmPreview.newest)"></p>
+              <p class="status-line" x-show="!qmPreview.count">Nothing matches -- try another status or age.</p>
+
+              <div class="qm-breakdowns" x-show="qmPreview.count">
+                <template x-for="b in qmBreakdowns()" :key="b.title">
+                  <div class="qm-breakdown">
+                    <div class="filter-label" x-text="b.title"></div>
+                    <template x-for="r in b.rows" :key="r.key">
+                      <div class="qm-bar-row">
+                        <span class="qm-bar-key" x-text="r.label"></span>
+                        <span class="qm-bar"><span :class="r.cls" :style="'width:' + r.pct + '%'"></span></span>
+                        <span class="qm-bar-n" x-text="fmtNum(r.count)"></span>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+
+              <div class="qm-warn" x-show="qmPreview.beyond_max_age">
+                <b x-text="fmtNum(qmPreview.beyond_max_age)"></b> of these are older than this stage's
+                max age (<b x-text="qmPreview.max_age_hours + ' h'"></b> in profiles.yaml), so they won't be picked up again --
+                <span x-text="qmStageObj() && qmStageObj().stage === 'video' ? 'retrying them just marks them skipped on the next poll.' : 'retrying them leaves them waiting.'"></span>
+                Skipping is the right call for those.
+              </div>
+
+              <table class="admin-table compact qm-sample" x-show="qmPreview.sample.length">
+                <thead><tr><th>#</th><th>Camera</th><th>Type</th><th>Event</th><th>Status</th><th class="num">Tries</th></tr></thead>
+                <tbody>
+                  <template x-for="r in qmPreview.sample" :key="r.id">
+                    <tr>
+                      <td class="muted-cell" x-text="r.id"></td>
+                      <td x-text="r.camera"></td>
+                      <td x-text="r.objects"></td>
+                      <td class="muted-cell" x-text="fmtDateTime(r.start_ts)"></td>
+                      <td><span class="status-pill" :class="qmStatusClass(r.status)"><i class="dot"></i><span x-text="statusWord(r.status)"></span></span></td>
+                      <td class="num" x-text="r.attempts"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <p class="status-line" x-show="qmPreview.count > qmPreview.sample.length" x-text="'Newest ' + qmPreview.sample.length + ' shown.'"></p>
+
+              <div class="qm-actions">
+                <button class="qm-action" @click="qmApply('retry')" :disabled="!qmPreview.count || qmBusy">
+                  <span class="qm-action-title" x-text="'↻ Retry ' + fmtNum(qmPreview.count)"></span>
+                  <span class="qm-action-sub">Process them again with a fresh set of attempts.</span>
+                </button>
+                <button class="qm-action secondary" @click="qmApply('skip')" :disabled="!qmPreview.count || qmBusy || qmOnlySkipped()">
+                  <span class="qm-action-title" x-text="'⊘ Skip ' + fmtNum(qmPreview.count)"></span>
+                  <span class="qm-action-sub">Stop processing them. Rows are kept, marked skipped.</span>
+                </button>
+              </div>
+              <p class="qm-result" x-show="qmResult" x-text="qmResult"></p>
+            </div>
+          </template>
+        </div>
+      </div>
+    </section>
+
     <section class="admin-card">
       <h2>Processing queues</h2>
       <p class="status-line">
         Each stage moves rows new &rarr; processing &rarr; done (or skipped). A row that keeps failing
         stops at <b>failed</b> after its attempt limit. <b>Requeue</b> gives every failed row a fresh
-        set of attempts; <b>Give up</b> marks failures older than 7 days as skipped, so permanent
-        failures (media Frigate no longer has) stop counting as failed. Nothing is deleted.
+        set of attempts; <b>Manage…</b> opens the queue manager above for that stage, to retry or skip
+        exactly the rows you choose. Nothing is deleted.
       </p>
       <template x-for="stage in stageList()" :key="stage.key">
         <div class="queue-item">
@@ -267,14 +409,13 @@
                 <button @click="requeueFailed(stage.table, stage.stage)" :disabled="requeuing === stage.key">
                   Requeue <span x-text="fmtNum(stage.counts.failed)"></span> failed
                 </button>
-                <button class="btn-secondary" @click="skipFailedOlderThan(stage.table, stage.stage, 7)" :disabled="skippingFailed === stage.key"
-                        title="Mark rows that have been failed for 7+ days as skipped -- never retried again, row kept">
-                  Give up on failures older than 7 days
+                <button class="btn-secondary" @click="qmOpen(stage.key)"
+                        title="Choose exactly which rows to retry or skip (by status, age, camera, type)">
+                  Manage…
                 </button>
               </span>
             </template>
             <span class="status-line inline" x-show="requeueResult[stage.key]" x-text="requeueResult[stage.key]"></span>
-            <span class="status-line inline" x-show="skipFailedResult[stage.key]" x-text="skipFailedResult[stage.key]"></span>
           </div>
         </div>
       </template>
@@ -324,7 +465,8 @@
       <div class="check-row">
         <div>
           <span class="pipe-name">profiles.yaml</span>
-          <span class="status-line inline">Re-reads the file on disk, so an edit can be checked before a restart.</span>
+          <span class="status-line inline">Re-reads the file on disk, so an edit can be checked before a restart.
+            <button class="link-button" @click="setTab('profile')">Open editor</button></span>
         </div>
         <span>
           <span :class="!profileCheck ? 'status-line inline' : (profileCheck.ok ? 'ok-text' : 'bad-text')"
@@ -669,38 +811,41 @@
     <section class="admin-card">
       <h2>Report history</h2>
       <p class="status-line">Every scheduled report that was generated, newest first. Click a row to read it.</p>
-      <div class="admin-row">
-        <div class="period-nav">
-          <button @click="histMonthStep(-1)" :disabled="histLoading" title="Previous month">&lsaquo;</button>
-          <input type="month" x-model="histMonth" @change="loadHistory(true)" :max="histThisMonth()" title="Month (empty = all time)" x-show="histMonth">
-          <strong class="period-label" x-show="!histMonth">All time</strong>
-          <button @click="histMonthStep(1)" :disabled="histLoading || !histMonth || histMonth >= histThisMonth()" title="Next month">&rsaquo;</button>
-          <button class="link-button" x-show="histMonth" @click="histMonth = ''; loadHistory(true)">All time</button>
+      <div class="filter-bar">
+        <div class="filter-field">
+          <span class="filter-label">Month</span>
+          <div class="period-nav">
+            <button @click="histMonthStep(-1)" :disabled="histLoading" title="Previous month">&lsaquo;</button>
+            <input type="month" x-model="histMonth" @change="loadHistory(true)" :max="histThisMonth()" title="Month (empty = all time)" x-show="histMonth">
+            <strong class="period-label" x-show="!histMonth">All time</strong>
+            <button @click="histMonthStep(1)" :disabled="histLoading || !histMonth || histMonth >= histThisMonth()" title="Next month">&rsaquo;</button>
+            <button class="link-button" x-show="histMonth" @click="histMonth = ''; loadHistory(true)">All time</button>
+          </div>
         </div>
-        <label>
-          Camera
+        <label class="filter-field">
+          <span class="filter-label">Camera</span>
           <select x-model="histCamera" @change="loadHistory(true)">
             <option value="">All</option>
             <option value="*">One report for all cameras</option>
             <template x-for="c in cameras" :key="c"><option :value="c" x-text="c"></option></template>
           </select>
         </label>
-        <label>
-          Report
+        <label class="filter-field">
+          <span class="filter-label">Report</span>
           <select x-model="histGroup" @change="loadHistory(true)">
             <option value="">All</option>
             <template x-for="g in aiReportGroups()" :key="g.key"><option :value="g.key" x-text="g.label"></option></template>
           </select>
         </label>
-        <label>
-          Schedule
+        <label class="filter-field">
+          <span class="filter-label">Schedule</span>
           <select x-model="histSchedule" @change="loadHistory(true)">
             <option value="">All</option>
             <template x-for="n in histScheduleNames()" :key="n"><option :value="n" x-text="n"></option></template>
           </select>
         </label>
-        <label>
-          Status
+        <label class="filter-field">
+          <span class="filter-label">Status</span>
           <select x-model="histStatus" @change="loadHistory(true)">
             <option value="">All</option>
             <option value="done">Sent</option>
@@ -713,32 +858,65 @@
       </div>
       <p class="status-line bad-text" x-show="histError" x-text="histError"></p>
       <p class="status-line" x-show="hist && !hist.total">No reports match these filters.</p>
-      <table class="admin-table history-table" x-show="hist && hist.total">
-        <thead><tr><th>Window</th><th>Report</th><th>Camera</th><th>Status</th><th>Built from</th></tr></thead>
-        <template x-for="r in (hist ? hist.items : [])" :key="r.id">
-          <tbody>
-            <tr class="history-row" :class="{ open: histOpenId === r.id }" @click="histOpenId = histOpenId === r.id ? null : r.id">
-              <td><span class="history-caret" x-text="histOpenId === r.id ? '▾' : '▸'"></span> <span x-text="fmtWindow(r.window_start, r.window_end)"></span></td>
-              <td x-text="r.schedule_name + (r.group_key !== 'all' ? ' · ' + r.group_key : '')"></td>
-              <td x-text="r.camera === '*' ? 'all cameras' : r.camera"></td>
-              <td><span class="flag" :class="histStatusClass(r.status)" x-text="histStatusLabel(r.status)"></span></td>
-              <td class="muted-cell" x-text="r.input_info || ''"></td>
-            </tr>
-            <tr x-show="histOpenId === r.id" class="history-text-row">
-              <td colspan="5">
-                <div class="ai-report-text" x-show="r.report_text" x-html="reportHtml(r.report_text)"></div>
-                <p class="status-line" x-show="!r.report_text"
-                   x-text="r.status === 'skipped' ? 'No events in this window, so nothing was sent.' : 'No text was generated for this report.'"></p>
-                <p class="status-line">
-                  Generated <span x-text="new Date(r.created_at).toLocaleString()"></span>
-                  <span x-show="r.attempt_count > 1" x-text="' · ' + r.attempt_count + ' attempts'"></span>
-                  <span x-show="r.telegram_message_id"> · sent to Telegram</span>
-                </p>
-              </td>
-            </tr>
-          </tbody>
-        </template>
-      </table>
+      <div class="table-wrap" x-show="hist && hist.total" :class="{ loading: histLoading }">
+        <table class="admin-table history-table">
+          <thead>
+            <tr><th>Camera</th><th>Status</th><th>Built from</th><th class="num">Generated</th><th class="caret-col"></th></tr>
+          </thead>
+          <!-- One <tbody> per line: a group heading, a report (plus its text when opened), or the
+               group's collapsed "skipped" cameras. -->
+          <template x-for="ln in histLines()" :key="ln.key">
+            <tbody :class="'hist-' + ln.kind">
+              <template x-if="ln.kind === 'head'">
+                <tr class="history-group-head">
+                  <td colspan="5">
+                    <div class="history-group-line">
+                      <span class="history-window" x-text="fmtWindow(ln.g.window_start, ln.g.window_end)"></span>
+                      <span class="history-schedule" x-text="ln.g.schedule_name"></span>
+                      <span class="pill" x-show="ln.g.group_key !== 'all'" x-text="ln.g.group_key"></span>
+                      <span class="history-counts">
+                        <template x-for="c in ln.g.counts" :key="c.status">
+                          <span class="count-chip"><i class="dot" :class="histStatusClass(c.status)"></i><span x-text="c.n + ' ' + histStatusLabel(c.status).toLowerCase()"></span></span>
+                        </template>
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+              <template x-if="ln.kind === 'row'">
+                <tr class="history-row" :class="{ open: histOpenId === ln.r.id }" @click="histOpenId = histOpenId === ln.r.id ? null : ln.r.id">
+                  <td class="history-camera" x-text="histCameraLabel(ln.r.camera)"></td>
+                  <td><span class="status-pill" :class="histStatusClass(ln.r.status)"><i class="dot"></i><span x-text="histStatusLabel(ln.r.status)"></span></span></td>
+                  <td class="muted-cell" x-text="ln.r.input_info || ''"></td>
+                  <td class="num muted-cell" x-text="fmtDateTime(ln.r.created_at)"></td>
+                  <td class="caret-col"><span class="history-caret" x-text="histOpenId === ln.r.id ? '▾' : '▸'"></span></td>
+                </tr>
+              </template>
+              <template x-if="ln.kind === 'row' && histOpenId === ln.r.id">
+                <tr class="history-text-row">
+                  <td colspan="5">
+                    <div class="history-text-meta muted-cell">
+                      Generated <span x-text="new Date(ln.r.created_at).toLocaleString()"></span>
+                      <span x-show="ln.r.attempt_count > 1" x-text="' · ' + ln.r.attempt_count + ' attempts'"></span>
+                      <span x-show="ln.r.telegram_message_id"> · sent to Telegram</span>
+                    </div>
+                    <div class="ai-report-text" x-show="ln.r.report_text" x-html="reportHtml(ln.r.report_text)"></div>
+                    <p class="status-line" x-show="!ln.r.report_text"
+                       x-text="ln.r.status === 'skipped' ? 'No events in this window, so nothing was sent.' : 'No text was generated for this report.'"></p>
+                  </td>
+                </tr>
+              </template>
+              <template x-if="ln.kind === 'skipped'">
+                <tr class="history-skipped">
+                  <td class="history-skipped-cams" x-text="ln.g.skipped.map(r => histCameraLabel(r.camera)).join(', ')"></td>
+                  <td><span class="status-pill hs-no_text"><i class="dot"></i><span>Skipped</span></span></td>
+                  <td class="muted-cell" colspan="3">no activity, nothing sent</td>
+                </tr>
+              </template>
+            </tbody>
+          </template>
+        </table>
+      </div>
       <div class="pager" x-show="hist && hist.total > hist.limit">
         <button @click="histPage(-1)" :disabled="histLoading || hist.offset === 0">&lsaquo; Newer</button>
         <span class="status-line" x-text="hist ? (hist.offset + 1) + '–' + Math.min(hist.offset + hist.limit, hist.total) + ' of ' + hist.total : ''"></span>
@@ -886,6 +1064,110 @@
         <button @click="generateReport()" :disabled="generatingReport">Generate &amp; open</button>
       </div>
       <p class="status-line" x-show="reportError" style="color:#ff6b6b" x-text="reportError"></p>
+    </section>
+    </div>
+
+    <!-- ================= PROFILE: edit, validate and save profiles.yaml ================= -->
+    <div x-show="tab === 'profile'">
+    <section class="admin-card profile-card">
+      <div class="profile-head">
+        <div>
+          <h2>profiles.yaml</h2>
+          <p class="status-line">
+            <code x-text="profile ? profile.path : ''"></code>
+            · every setting here is read at startup, so a saved change applies after a restart.
+            The previous file is kept on every save (<em>Versions</em>).
+          </p>
+        </div>
+        <div class="profile-state">
+          <span class="status-pill hs-no_text" x-show="profile && !profileDirty()"><i class="dot"></i><span>Saved</span></span>
+          <span class="status-pill hs-retry" x-show="profileDirty()"><i class="dot"></i><span>Unsaved changes</span></span>
+          <span class="status-pill hs-processing" x-show="profile && profile.restart_needed && !profileDirty()"
+                title="The file on disk differs from what the running service loaded at startup"><i class="dot"></i><span>Not applied yet</span></span>
+        </div>
+      </div>
+
+      <p class="profile-banner bad" x-show="profile && !profile.writable">
+        Read-only: the file is mounted with <code>:ro</code>. To save from here, change the mount in
+        <code>docker-compose.yml</code> to <code>./profiles.yaml:/app/profiles.yaml</code> and recreate the
+        container (<code>docker compose --profile pipeline up -d</code>). You can still edit and validate.
+      </p>
+      <p class="profile-banner" x-show="profileNotice" x-text="profileNotice"></p>
+      <p class="profile-banner bad" x-show="profileError" x-text="profileError"></p>
+      <div class="profile-banner info" x-show="profile && profile.restart_needed && !profileDirty() && !profileRestarting">
+        The saved file isn't running yet.
+        <button @click="restartService()">Restart now</button>
+      </div>
+      <div class="profile-banner info" x-show="profileRestarting">
+        <span class="spin"></span> <span x-text="profileRestarting"></span>
+      </div>
+
+      <div class="profile-toolbar">
+        <div class="profile-validity" :class="profileValidityClass()">
+          <i class="dot"></i><span x-text="profileValidityText()"></span>
+        </div>
+        <span class="toolbar-spacer"></span>
+        <label class="filter-field inline-field" x-show="profileVersions.length">
+          <select x-model="profileVersionPick" @change="loadProfileVersion()" title="Load a previous version into the editor">
+            <option value="" x-text="'Previous versions (' + profileVersions.length + ')…'"></option>
+            <template x-for="v in profileVersions" :key="v.id">
+              <option :value="v.id" x-text="'#' + v.id + ' · before save of ' + new Date(v.created_at).toLocaleString() + ' · ' + v.lines + ' lines'"></option>
+            </template>
+          </select>
+        </label>
+        <button class="btn-secondary" @click="profileShowDiff = !profileShowDiff" :disabled="!profileDirty()"
+                x-text="profileShowDiff ? 'Hide changes' : 'Show changes'"></button>
+        <button class="btn-secondary" @click="revertProfile()" :disabled="!profileDirty() || profileSaving">Revert</button>
+        <button class="btn-secondary" @click="saveProfile(false)"
+                :disabled="!profileCanSave()" title="Save (Ctrl/Cmd+S)">Save</button>
+        <button @click="saveProfile(true)" :disabled="!profileCanSave()">Save &amp; restart</button>
+      </div>
+
+      <div class="profile-diff" x-show="profileShowDiff && profileDirty()">
+        <template x-for="(d, i) in profileDiff()" :key="i">
+          <div class="diff-line" :class="'diff-' + d.t">
+            <span class="diff-no" x-text="d.a || ''"></span><span class="diff-no" x-text="d.b || ''"></span><span class="diff-text" x-text="(d.t === 'add' ? '+ ' : d.t === 'del' ? '- ' : d.t === 'gap' ? '' : '  ') + d.text"></span>
+          </div>
+        </template>
+      </div>
+
+      <div class="code-editor" x-show="profile">
+        <div class="code-gutter" x-ref="gutter">
+          <template x-for="n in profileLineCount()" :key="n">
+            <div class="gutter-line" :class="profileLineClass(n)" :title="profileLineTitle(n)" x-text="n"></div>
+          </template>
+        </div>
+        <div class="code-area">
+          <div class="code-highlight" x-ref="hl" aria-hidden="true" x-html="profileHighlighted()"></div>
+          <textarea x-ref="ta" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"
+                    x-model="profileText" @input="onProfileInput()" @scroll="syncProfileScroll()"
+                    @keydown="onProfileKeydown($event)" :readonly="profileSaving || !!profileRestarting"></textarea>
+        </div>
+      </div>
+
+      <div class="profile-issues" x-show="profileCheck2 && (profileCheck2.errors.length || profileCheck2.warnings.length)">
+        <template x-for="(issue, i) in (profileCheck2 ? profileCheck2.errors : [])" :key="'e' + i">
+          <button class="issue issue-error" @click="gotoProfileLine(issue.line)" :disabled="!issue.line">
+            <span class="issue-kind">Error</span>
+            <span class="issue-line" x-text="issue.line ? 'line ' + issue.line : ''"></span>
+            <span class="issue-path" x-text="issue.path || ''"></span>
+            <span class="issue-msg" x-text="issue.syntax ? issue.message.split('\n')[0] : issue.message"></span>
+          </button>
+        </template>
+        <template x-for="(issue, i) in (profileCheck2 ? profileCheck2.warnings : [])" :key="'w' + i">
+          <button class="issue issue-warn" @click="gotoProfileLine(issue.line)" :disabled="!issue.line">
+            <span class="issue-kind">Warning</span>
+            <span class="issue-line" x-text="issue.line ? 'line ' + issue.line : ''"></span>
+            <span class="issue-path" x-text="issue.path || ''"></span>
+            <span class="issue-msg" x-text="issue.message"></span>
+          </button>
+        </template>
+        <pre class="profile-issue bad-text" x-show="profileSyntaxDetail()" x-text="profileSyntaxDetail()"></pre>
+      </div>
+      <p class="status-line">
+        Tab indents by two spaces, Enter keeps the indentation, Ctrl/Cmd+S saves. Settings reference:
+        <code>profiles.yaml.example</code> and <code>docs/configuration.md</code>.
+      </p>
     </section>
     </div>
 

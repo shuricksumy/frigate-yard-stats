@@ -149,7 +149,7 @@ the Search button to reload the current page every 15 seconds, for watching acti
 
 A separate page at `/ui/admin` (linked from the main report UI's header) for operational
 health and maintenance rather than browsing sightings. It uses the same login: the same API key and
-cookie work on both pages. It has four tabs; the open tab is kept in the address bar
+cookie work on both pages. It has five tabs; the open tab is kept in the address bar
 (`/ui/admin#queue`), so a reload or a bookmark lands on the same one.
 
 ### Overview
@@ -176,11 +176,28 @@ Read-only: everything here only displays information, and every action lives on 
 
 For re-running or giving up on stuck work. Nothing here deletes anything.
 
+- **Queue manager**: choose exactly which rows to act on, in four steps:
+  1. **Stage**: snapshots, AI descriptions, event videos, visit videos or visit summaries (each
+     card shows its failed / retrying / waiting counts).
+  2. **Rows in status**: any mix of Failed, Retrying, Waiting and Skipped. Rows being processed
+     right now and finished ones can't be selected.
+  3. **Event age**: any, older than 1 h / 6 h / 1 day / 7 days / 30 days, or a custom range
+     ("older than 2 hours and newer than 3 days"). Age is the event's own time, the same clock
+     `video_max_age_hours` / `ai_stage_max_age_hours` use.
+  4. Optionally one **camera** and one **object type**.
+
+  The preview on the right updates as you choose: how many rows match, their time span, bars by
+  status, camera and object type, and the newest few rows. It warns when some of them are older
+  than the stage's max age in `profiles.yaml`, since those won't be processed again anyway
+  (skipping them is the right call). Then:
+  - **Retry**: back to the queue with a fresh set of attempts.
+  - **Skip**: marked skipped, never processed. The rows are kept, and you can bring them back by
+    selecting **Skipped** and pressing Retry.
+
+  Both ask for confirmation with the exact count first.
 - **Processing queues**: one row per stage with its full status breakdown. A stage with failures
-  gets two buttons:
-  - **Requeue N failed**: every failed row gets a fresh set of attempts.
-  - **Give up on failures older than 7 days**: marks them as skipped, so permanent failures (for
-    example media Frigate no longer has) stop retrying and stop counting as failed.
+  gets **Requeue N failed** (every failed row gets a fresh set of attempts) and **Manage…**, which
+  opens the queue manager on that stage.
 - **Search index**: how many AI descriptions and visit summaries have an embedding, the vector
   index status, and **Backfill missing embeddings** / **Rebuild vector indexes**.
 
@@ -278,8 +295,10 @@ For re-running or giving up on stuck work. Nothing here deletes anything.
   camera (or all) and a report (all types, or a type with its own report), optionally send it to
   Telegram too. It is built from the hourly digests by default; **Source: Raw events** sends every
   sighting to the model instead (slow on a busy window).
-- **Report history**: every scheduled report that was generated, newest first, 15 per page.
-  Filter by month (‹ › to step), camera, report, schedule and status; click a row to read it.
+- **Report history**: every scheduled report that was generated, newest first, 50 per page,
+  grouped under one heading per window and schedule (with its sent/skipped counts). Cameras that
+  had no activity in a window fold into a single "Skipped" line. Filter by month (‹ › to step),
+  camera, report, schedule and status; click a row to read the report.
 - **Hourly digests**: which hours have a stored digest, as a grid by **Day**, **Week** or
   **Month** with ‹ › to go back as far as your data does. In the month view each cell is a day,
   numbered with how many of its hours are ready, with a red dot if an hour failed; click it to open
@@ -288,3 +307,28 @@ For re-running or giving up on stuck work. Nothing here deletes anything.
 - **HTML report export**: generate a report on demand (Events or Visits/alerts, any object type
   or all, a time window, an "Include image" checkbox) and open it in a new tab -- the exact same
   HTML n8n's scheduled report workflows email/Telegram.
+
+### Profile
+
+An editor for `profiles.yaml`, like Frigate's own config editor:
+
+- Line numbers and YAML colouring. Tab indents by two spaces, Enter keeps the indentation, and
+  Ctrl/Cmd+S saves.
+- The text is validated as you type, with the same checks the service runs at startup. Lines with
+  a problem are marked red (error) or yellow (warning); the list under the editor names each one,
+  and clicking it jumps to that line.
+- **Show changes** compares your edit with the saved file. **Revert** throws the edit away.
+- **Save** writes the file; **Save & restart** also restarts the service so the change applies
+  (nearly every setting is read at startup). The page waits for the service to come back and
+  reloads. A file that can't be parsed can't be saved; one with errors only after you confirm,
+  since those settings fall back to their defaults.
+- Every save keeps the previous file in the database (the last 50). Pick one under
+  **Previous versions** to load it into the editor, check it with **Show changes**, then save it to
+  roll back.
+- If the file was changed on disk (for example over SSH) after you opened it, the save is refused
+  rather than overwriting that change.
+
+Saving needs the file mounted writable: `./profiles.yaml:/app/profiles.yaml` in
+`docker-compose.yml`, without `:ro` (older compose files had `:ro`; recreate the container after
+changing it). With a read-only mount the tab still edits and validates, but can't save. The
+restart relies on the container's restart policy (`restart: unless-stopped`) to bring it back.

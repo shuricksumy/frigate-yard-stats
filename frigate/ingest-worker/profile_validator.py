@@ -370,6 +370,21 @@ def _check_timeouts_vs_stale(c: _Checker, profile: dict, defaults: dict, types: 
             path = ("object_types", label, "timeout_seconds") if "timeout_seconds" in entry else ("object_types", label)
             check(path, timeout, ai_stale, "defaults.ai_stage_stale_minutes")
 
+    # A video row stays 'processing' while its whole claimed batch is worked through one at a time:
+    # up to video_parallel_limit downloads (plus a Telegram upload each) before the last one ends.
+    v_limit = _num(defaults.get("video_parallel_limit"), config.VIDEO_PARALLEL_LIMIT)
+    v_timeout = _num(defaults.get("video_download_timeout_seconds"), config.VIDEO_DOWNLOAD_TIMEOUT_SECONDS)
+    stale = _num(defaults.get("stale_minutes"), config.STALE_MINUTES)
+    if v_limit * v_timeout >= stale * 60:
+        where = "video_download_timeout_seconds" if "video_download_timeout_seconds" in defaults else (
+            "video_parallel_limit" if "video_parallel_limit" in defaults else None)
+        c.warn(("defaults", where) if where else ("defaults",), (
+            f"video_parallel_limit {v_limit:g} x video_download_timeout_seconds {v_timeout:g} = "
+            f"{v_limit * v_timeout:g}s is not below stale_minutes ({stale:g} min = {stale * 60:g}s) -- "
+            f"a batch of slow clip downloads is treated as crashed and requested from Frigate again. "
+            f"Lower one of them or raise stale_minutes."
+        ))
+
     vs = profile.get("visit_summary")
     if isinstance(vs, dict) and vs.get("enabled") is True:
         check(("visit_summary", "timeout_seconds") if "timeout_seconds" in vs else ("visit_summary",),

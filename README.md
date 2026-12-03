@@ -45,11 +45,13 @@ footage) — just to show the UI itself in motion. Same recording as an
   same data — Events or Visits view, filters, a media lightbox with video/image toggle.
 - A configurable retention sweep deletes data (DB rows and any stored video files) past a set age
   (default 12 months) automatically, plus an ad-hoc purge API for a caller-chosen cutoff.
-- An admin dashboard (`/ui/admin`) in four tabs: a read-only **Overview** (subsystem status,
-  pipeline progress, features, Frigate stats, storage); **Queue** (requeue or give up on failures
-  per stage, search-index backfill/rebuild); **Maintenance** (system checks, preview-then-confirm
-  retention purge, deleting false alarms); and **Reports** (on-demand AI reports for any date range,
-  report history, and the hourly digests by day, week or month). See
+- An admin dashboard (`/ui/admin`) in five tabs: a read-only **Overview** (subsystem status,
+  pipeline progress, features, Frigate stats, storage); **Queue** (a queue manager that retries or
+  skips exactly the rows you pick by stage, status, event age, camera and type, with a live
+  preview; search-index backfill/rebuild); **Maintenance** (system checks, preview-then-confirm
+  retention purge, deleting false alarms); **Reports** (on-demand AI reports for any date range,
+  report history, and the hourly digests by day, week or month); and **Profile** (edit
+  `profiles.yaml` in the browser with live validation, save with a kept backup, restart). See
   [`docs/web-ui.md`](docs/web-ui.md#admin-dashboard).
 - `profiles.yaml` is validated on every start: a mistake stops the service with the exact line and
   a hint instead of a stack trace, and typos are logged with their line number. See
@@ -216,6 +218,37 @@ Mosquitto broker) for a from-scratch dev stack with no external broker dependenc
 
 Something not behaving as expected? [`docs/troubleshooting.md`](docs/troubleshooting.md) covers
 the most common situations.
+
+## Going easy on Frigate
+
+Every clip this pipeline fetches (`store_video_*`, or Telegram in `video`/`all` mode) makes Frigate
+export a `clip.mp4` with its own ffmpeg job, and Frigate keeps exporting even after the client
+gives up. With short timeouts and quick retries those jobs pile up until Frigate stops answering;
+this happened in production. Three things guard against it, all set in `profiles.yaml`'s
+`defaults:`:
+
+- **Wait for the export.** `video_download_timeout_seconds` (default 120) instead of abandoning
+  the request and retrying.
+- **Pause while Frigate is down.** With `frigate_health_check: true` (the default), the crop and
+  video stages probe Frigate's `/api/version` (`frigate_health_timeout_seconds`, 3s) before
+  claiming work, and pause for `frigate_unavailable_backoff_seconds` (60s) when it doesn't answer.
+  Work interrupted by an outage goes back to the queue without using up a retry attempt.
+- **Ask less often.** For a busy or slow Frigate, a gentler video queue:
+
+  ```yaml
+  defaults:
+    video_initial_wait_seconds: 60   # first attempt 1 min after the event/visit ends
+    video_retry_wait_seconds: 60
+    video_max_attempts: 3
+    video_max_age_hours: 1           # don't request clips that already rolled out of Frigate
+  ```
+
+  With `video_max_age_hours` set, a clip still waiting past that age is marked `skipped` instead
+  of staying in the queue forever (for example a batch requeued after an outage).
+
+Keep `video_parallel_limit` × (`video_download_timeout_seconds` + Telegram upload time) below
+`stale_minutes` (5 by default), or a slow download is treated as crashed and fetched a second time.
+The validator warns about this. See [`docs/configuration.md`](docs/configuration.md) for every key.
 
 ## Data retention & privacy
 

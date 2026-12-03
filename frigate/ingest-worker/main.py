@@ -12,6 +12,7 @@ import db
 import hourly_summaries
 import mqtt_ingest
 import profile_config
+import profile_store
 import profile_validator
 import scheduled_reports
 import video_worker
@@ -94,6 +95,10 @@ def main():
             target=scheduled_reports.run_forever, args=(profile,), name="scheduled_reports", daemon=True,
         ).start()
     uvicorn.run(app, host="0.0.0.0", port=config.API_PORT)
+    # "Save & restart" on the admin page's Profile tab stops uvicorn with SIGTERM. Exit non-zero so
+    # Docker restarts the container under any restart policy, loading the saved profiles.yaml.
+    if profile_store.restart_requested:
+        sys.exit(3)
 
 
 if __name__ == "__main__":

@@ -3213,3 +3213,153 @@ def count_missing_hourly(start: datetime, end: datetime, camera: str | None,
         params, fetch=True,
     )
     return rows[0]["n"]
+
+
+# ---- profiles.yaml versions (profile_store.py, the admin page's Profile tab) ----
+
+def insert_profile_version(content: str, sha256: str, note: str | None, keep: int) -> int:
+    """Stores one previous profiles.yaml, then prunes to the newest `keep` versions. Skips the
+    insert when the newest stored version already has this exact content (saving twice in a row
+    would otherwise fill the history with duplicates)."""
+    rows = _execute(
+        "SELECT id, sha256 FROM yard_stats.profile_versions ORDER BY id DESC LIMIT 1", fetch=True,
+    )
+    if rows and rows[0]["sha256"] == sha256:
+        return rows[0]["id"]
+    new_id = _execute(
+        "INSERT INTO yard_stats.profile_versions (content, sha256, note) VALUES (%s, %s, %s) RETURNING id",
+        (content, sha256, note), fetch=True,
+    )[0]["id"]
+    _execute(
+        """DELETE FROM yard_stats.profile_versions WHERE id NOT IN (
+               SELECT id FROM yard_stats.profile_versions ORDER BY id DESC LIMIT %s)""",
+        (max(1, keep),),
+    )
+    return new_id
+
+
+def list_profile_versions() -> list[dict]:
+    return _execute(
+        """SELECT id, sha256, note, created_at, length(content) AS size,
+                  array_length(string_to_array(content, E'\\n'), 1) AS lines
+           FROM yard_stats.profile_versions ORDER BY id DESC""",
+        fetch=True,
+    )
+
+
+def get_profile_version(version_id: int) -> dict | None:
+    rows = _execute(
+        "SELECT id, sha256, note, created_at, content FROM yard_stats.profile_versions WHERE id = %s",
+        (version_id,), fetch=True,
+    )
+    return rows[0] if rows else None
+
+
+def expire_old_video_backlog(table: str, max_age_hours: float | None) -> int:
+    """Marks video rows still waiting ('new'/'retry') that are older than video_max_age_hours as
+    'skipped'. The claim functions never hand such a row out again (their max-age clause), so
+    without this it would sit as waiting forever -- e.g. a batch requeued after a Frigate outage
+    whose clips have since rolled out of Frigate's recordings. Returns how many were expired."""
+    if max_age_hours is None:
+        return 0
+    sql_table = {"raw_events": "yard_stats.raw_events", "visits": "yard_stats.visits"}[table]
+    rows = _execute(
+        f"""UPDATE {sql_table} SET video_status = 'skipped', video_status_changed_at = now()
+            WHERE video_status IN ('new', 'retry')
+              AND start_ts < now() - (%s * interval '1 hour')
+            RETURNING id""",
+        (max_age_hours,), fetch=True,
+    )
+    return len(rows)
+
+
+# ---- Queue manager (admin Queue tab): filtered preview + bulk retry/skip ----
+
+# Statuses the queue manager may select. 'processing' is left to the stale reaper (a row in
+# flight must not be pulled out from under its worker) and 'done' is never redone from here (it
+# would e.g. write a second sighting for the same event).
+QUEUE_MANAGER_STATUSES = ("new", "retry", "failed", "skipped")
+
+
+def _queue_filter(table, stage, statuses, older_than_minutes=None, newer_than_minutes=None,
+                  camera=None, object_type=None):
+    target = _REQUEUE_TARGETS.get((table, stage))
+    if target is None:
+        raise ValueError(f"Unknown table/stage combination: {table}/{stage}")
+    statuses = [s for s in (statuses or []) if s in QUEUE_MANAGER_STATUSES]
+    if not statuses:
+        raise ValueError(f"choose at least one status out of {', '.join(QUEUE_MANAGER_STATUSES)}")
+    sql_table, status_col, attempt_col, changed_col = target
+    where = [f"t.{status_col} = ANY(%s)"]
+    params: list = [statuses]
+    # Age is the EVENT's age (start_ts), the same clock video_max_age_hours/ai_stage_max_age_hours
+    # use, so "older than 1 h" here means the same thing as in profiles.yaml.
+    if older_than_minutes is not None:
+        where.append("t.start_ts < now() - (%s * interval '1 minute')")
+        params.append(older_than_minutes)
+    if newer_than_minutes is not None:
+        where.append("t.start_ts >= now() - (%s * interval '1 minute')")
+        params.append(newer_than_minutes)
+    camera_col = "camera" if table == "raw_events" else "cameras"
+    if camera:
+        where.append(f"t.{camera_col} = %s")
+        params.append(camera)
+    if object_type:
+        # visits.objects is comma-joined (a visit can group several types)
+        where.append("t.objects = %s" if table == "raw_events"
+                     else "%s = ANY(string_to_array(replace(t.objects, ' ', ''), ','))")
+        params.append(object_type)
+    return sql_table, status_col, attempt_col, changed_col, camera_col, " AND ".join(where), params
+
+
+def queue_preview(table, stage, statuses, older_than_minutes=None, newer_than_minutes=None,
+                  camera=None, object_type=None, sample_size: int = 8) -> dict:
+    sql_table, status_col, attempt_col, changed_col, camera_col, where, params = _queue_filter(
+        table, stage, statuses, older_than_minutes, newer_than_minutes, camera, object_type)
+    summary = _execute(
+        f"SELECT count(*) AS count, min(t.start_ts) AS oldest, max(t.start_ts) AS newest "
+        f"FROM {sql_table} t WHERE {where}", params, fetch=True)[0]
+
+    def group(col):
+        return _execute(
+            f"SELECT {col} AS key, count(*) AS count FROM {sql_table} t WHERE {where} "
+            f"GROUP BY 1 ORDER BY 2 DESC LIMIT 12", params, fetch=True)
+
+    sample = _execute(
+        f"""SELECT t.id, t.{camera_col} AS camera, t.objects, t.start_ts, t.{status_col} AS status,
+                   t.{attempt_col} AS attempts, t.{changed_col} AS changed_at
+            FROM {sql_table} t WHERE {where} ORDER BY t.start_ts DESC LIMIT %s""",
+        params + [sample_size], fetch=True)
+    return {
+        **summary,
+        "by_status": group(f"t.{status_col}"),
+        "by_camera": group(f"t.{camera_col}"),
+        "by_object": group("t.objects"),
+        "sample": sample,
+    }
+
+
+def queue_count_older_than(table, stage, statuses, hours, older_than_minutes=None, newer_than_minutes=None,
+                           camera=None, object_type=None) -> int:
+    """How many of the selected rows are older than `hours` (a stage's max-age cutoff)."""
+    sql_table, *_rest, where, params = _queue_filter(
+        table, stage, statuses, older_than_minutes, newer_than_minutes, camera, object_type)
+    return _execute(
+        f"SELECT count(*) AS n FROM {sql_table} t WHERE {where} "
+        f"AND t.start_ts < now() - (%s * interval '1 hour')", params + [hours], fetch=True)[0]["n"]
+
+
+def queue_apply(action, table, stage, statuses, older_than_minutes=None, newer_than_minutes=None,
+                camera=None, object_type=None) -> int:
+    """'retry': back to 'retry' with a fresh attempt count (picked up on the next poll).
+    'skip': 'skipped' -- terminal, never processed, row kept. Returns the number of rows changed."""
+    sql_table, status_col, attempt_col, changed_col, _cam, where, params = _queue_filter(
+        table, stage, statuses, older_than_minutes, newer_than_minutes, camera, object_type)
+    if action == "retry":
+        set_sql = f"{status_col} = 'retry', {attempt_col} = 0, {changed_col} = now()"
+    elif action == "skip":
+        set_sql = f"{status_col} = 'skipped', {changed_col} = now()"
+    else:
+        raise ValueError("action must be 'retry' or 'skip'")
+    rows = _execute(f"UPDATE {sql_table} t SET {set_sql} WHERE {where} RETURNING 1", params, fetch=True)
+    return len(rows)

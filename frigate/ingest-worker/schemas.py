@@ -299,3 +299,20 @@ class EventDeleteResponse(BaseModel):
     sample_truncated: bool = False
     limit: int = 0
     offset: int = 0
+
+
+class ProfileText(BaseModel):
+    """profiles.yaml content from the admin page's Profile tab."""
+    text: str
+
+
+class ProfileSave(BaseModel):
+    text: str
+    # sha256 of the file as the editor loaded it -- the save is refused (409) if the file changed on
+    # disk since, so an edit made over SSH meanwhile is never silently overwritten.
+    base_sha256: str | None = None
+    # Errors (not syntax errors) only make the service log and fall back to defaults, so they can
+    # be saved -- but only deliberately.
+    allow_errors: bool = False
+    restart: bool = False
+    note: str | None = None

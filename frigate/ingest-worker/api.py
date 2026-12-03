@@ -17,6 +17,7 @@ import hourly_summaries
 import llm
 import mqtt_ingest
 import profile_config
+import profile_store
 import profile_validator
 import report
 import scheduled_reports
@@ -788,6 +789,69 @@ def admin_validate_profile():
     }
 
 
+@app.get("/admin/profile", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_get_profile():
+    """The profiles.yaml file as it is on disk, for the admin page's Profile tab: its text, a
+    sha256 to send back on save (conflict detection), whether it can be written (the bind mount
+    must not be :ro), and whether it differs from what the running service loaded at startup."""
+    try:
+        current = profile_store.read()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"cannot read {profile_store.path()}: {exc.strerror or exc}")
+    _, parsed = profile_store.validate(current["text"])
+    return {**current, "restart_needed": parsed is not None and parsed != (_profile or {})}
+
+
+@app.post("/admin/profile/validate", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_validate_profile_text(body: schemas.ProfileText):
+    """Validates profiles.yaml text without saving it -- the editor's live check. Same validator the
+    service runs at startup. `fatal` means the service could not start with this text at all."""
+    result, parsed = profile_store.validate(body.text)
+    return {**result, "differs_from_running": parsed is not None and parsed != (_profile or {})}
+
+
+@app.put("/admin/profile", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_save_profile(body: schemas.ProfileSave):
+    """Saves profiles.yaml after validating it; the previous content is kept in
+    yard_stats.profile_versions. 422 with the validation result if it is unusable (or has errors and
+    allow_errors is false), 409 if the file changed on disk since base_sha256, 403 if the mount is
+    read-only. Settings apply on restart: `restart: true` restarts the service once saved."""
+    try:
+        result = profile_store.save(body.text, body.base_sha256, allow_errors=body.allow_errors, note=body.note)
+    except profile_store.InvalidProfileError as exc:
+        raise HTTPException(status_code=422, detail={"message": "profile has errors", **exc.result})
+    except profile_store.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    restarting = bool(body.restart)
+    if restarting:
+        profile_store.request_restart()
+    return {**result, "restarting": restarting}
+
+
+@app.post("/admin/restart", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_restart():
+    """Restarts the service (the container's restart policy brings it back), e.g. to apply a
+    profiles.yaml saved earlier without restarting."""
+    profile_store.request_restart()
+    return {"restarting": True}
+
+
+@app.get("/admin/profile/versions", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_list_profile_versions():
+    """Previous profiles.yaml contents kept on each save from the Profile tab, newest first."""
+    return {"versions": db.list_profile_versions()}
+
+
+@app.get("/admin/profile/versions/{version_id}", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_get_profile_version(version_id: int):
+    row = db.get_profile_version(version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="version not found")
+    return row
+
+
 @app.get("/admin/embedding-backend/check", tags=["admin"], dependencies=[Depends(require_api_key)])
 def admin_check_embedding_backend():
     """On-demand live smoke test against LLAMA_PROXY_BASE_URL/LLAMA_PROXY_EMBED_PATH -- confirms
@@ -837,6 +901,68 @@ def admin_skip_failed(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"table": table, "stage": stage, "days": days, "skipped": count}
+
+
+# ---- Queue manager (admin Queue tab) ----
+
+# The profiles.yaml max-age cutoff each stage's claim applies: rows older than this are never
+# picked up, so retrying them does nothing (video rows are even closed as skipped right away).
+def _stage_max_age_hours(table: str, stage: str) -> float | None:
+    if stage == "video":
+        return config.VIDEO_MAX_AGE_HOURS
+    if table == "raw_events" and stage == "ai":
+        return config.AI_STAGE_MAX_AGE_HOURS
+    return None
+
+
+def _queue_args(table, stage, status, older_than_minutes, newer_than_minutes, camera, object_type):
+    return dict(table=table, stage=stage, statuses=[s.strip() for s in status.split(",") if s.strip()],
+                older_than_minutes=older_than_minutes, newer_than_minutes=newer_than_minutes,
+                camera=camera or None, object_type=object_type or None)
+
+
+_Q_TABLE = Query(..., description="'raw_events' or 'visits'")
+_Q_STAGE = Query(..., description="raw_events: 'crop'/'video'/'ai'. visits: 'video'/'summary'.")
+_Q_STATUS = Query("failed", description="Comma-separated: new, retry, failed, skipped")
+_Q_OLDER = Query(None, ge=0, description="Only rows whose event started more than this many minutes ago")
+_Q_NEWER = Query(None, ge=0, description="Only rows whose event started less than this many minutes ago")
+
+
+@app.get("/admin/queue/preview", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_queue_preview(
+    table: str = _Q_TABLE, stage: str = _Q_STAGE, status: str = _Q_STATUS,
+    older_than_minutes: int | None = _Q_OLDER, newer_than_minutes: int | None = _Q_NEWER,
+    camera: str | None = Query(None), object_type: str | None = Query(None),
+):
+    """What a queue-manager action would touch: count, oldest/newest event, breakdowns by status,
+    camera and object type, the newest few rows, and how many are past the stage's max-age cutoff
+    (retrying those does nothing). Read-only."""
+    args = _queue_args(table, stage, status, older_than_minutes, newer_than_minutes, camera, object_type)
+    try:
+        result = db.queue_preview(**args)
+        max_age = _stage_max_age_hours(table, stage)
+        result["max_age_hours"] = max_age
+        result["beyond_max_age"] = db.queue_count_older_than(hours=max_age, **args) if max_age is not None else 0
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result
+
+
+@app.post("/admin/queue/apply", tags=["admin"], dependencies=[Depends(require_api_key)])
+def admin_queue_apply(
+    action: str = Query(..., pattern="^(retry|skip)$", description="retry: fresh attempts; skip: mark skipped (kept, never processed)"),
+    table: str = _Q_TABLE, stage: str = _Q_STAGE, status: str = _Q_STATUS,
+    older_than_minutes: int | None = _Q_OLDER, newer_than_minutes: int | None = _Q_NEWER,
+    camera: str | None = Query(None), object_type: str | None = Query(None),
+):
+    """Bulk retry or skip of the rows the same filters select in /admin/queue/preview. Rows that
+    are processing right now are never touched, nor are finished ('done') ones."""
+    args = _queue_args(table, stage, status, older_than_minutes, newer_than_minutes, camera, object_type)
+    try:
+        count = db.queue_apply(action, **args)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"action": action, "table": table, "stage": stage, "changed": count}
 
 
 # Static web report UI (index.html/app.js/style.css/vendor/*) -- all local files, no CDN

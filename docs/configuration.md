@@ -326,6 +326,9 @@ keys (typos, with a "did you mean" suggestion), keys in the wrong section, wrong
 (e.g. `"true"` in quotes), unknown Telegram modes or providers, report schedules with bad
 times, and an unknown timezone.
 
+You can also edit, validate and save the file in the browser: the admin dashboard's **Profile**
+tab (see [`web-ui.md`](web-ui.md#profile)). It needs the file mounted writable (no `:ro`).
+
 You can check an edited file **before** restarting the container in two ways:
 
 - Click the admin dashboard's **Validate** button (Maintenance tab › System checks,

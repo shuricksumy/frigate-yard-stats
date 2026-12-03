@@ -105,7 +105,7 @@ def test_apiurl_builds_urls_under_the_subpath(driver, script, name, base_uri, ex
 # fetch("/ pattern. Matching the literal itself catches the URL wherever it is built.
 _ABSOLUTE_PATH_LITERAL = re.compile(r"""["'`]/[a-z][a-z0-9/_-]*""", re.IGNORECASE)
 # A literal is fine if the line routes it through one of these.
-_SAFE_WRAPPERS = ("apiUrl(", "this._get(", "this._post(")
+_SAFE_WRAPPERS = ("apiUrl(", "this._get(", "this._post(", "this._send(")
 
 
 @pytest.mark.parametrize("script", ["app.js", "admin.js"])

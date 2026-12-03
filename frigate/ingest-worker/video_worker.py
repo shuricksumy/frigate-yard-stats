@@ -103,6 +103,11 @@ def run_once(profile: dict | None = None) -> None:
     # Don't add clip exports to a Frigate that isn't answering (see frigate_health.py).
     if not frigate_health.is_available():
         return
+    # Past video_max_age_hours a row can't be claimed any more -- close it instead of leaving it
+    # waiting forever.
+    expired = db.expire_old_video_backlog("raw_events", config.VIDEO_MAX_AGE_HOURS)
+    if expired:
+        logger.info("Skipped %d raw_events video row(s) older than video_max_age_hours=%s", expired, config.VIDEO_MAX_AGE_HOURS)
     claimed = db.claim_video_batch(
         available_capacity, config.VIDEO_MAX_AGE_HOURS,
         object_types=object_types, exclude_object_types=exclude_object_types,

@@ -294,6 +294,19 @@
 #   frigate_health_timeout_seconds: 3
 #   frigate_unavailable_backoff_seconds: 60
 #   frigate_health_cache_seconds: 15
+#   # Preset for a busy or slow Frigate (fewer, later clip requests). Frigate exports every
+#   # clip.mp4 with its own ffmpeg job and keeps exporting after we give up, so retrying fast
+#   # stacks jobs up until Frigate stops answering. These values wait for the recording to be
+#   # finalized, retry rarely, and stop asking for clips old enough to have rolled out of
+#   # Frigate's recordings:
+#   #   video_initial_wait_seconds: 60      # first attempt 1 min after the event/visit ends
+#   #   video_retry_wait_seconds: 60        # 1 min between attempts
+#   #   video_max_attempts: 3
+#   #   video_max_age_hours: 1              # never request clips older than this
+#   #   video_download_timeout_seconds: 120 # wait for the export instead of abandoning it
+#   #   frigate_health_check: true          # pause crop/video while Frigate doesn't answer
+#   # Keep video_parallel_limit x (video_download_timeout_seconds + the Telegram upload) under
+#   # stale_minutes, or a slow download is treated as crashed and requested again.
 #   ai_stage_parallel_limit: 2
 #   ai_stage_stale_minutes: 5        # keep ABOVE every type's timeout_seconds (in minutes), see below
 #   ai_stage_max_attempts: 3
