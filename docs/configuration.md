@@ -122,6 +122,22 @@ the defaults account for Frigate needing a few seconds to finish writing a clip 
 downloadable, and skip a clip that's very likely already rolled off Frigate's recording buffer
 rather than retrying forever.
 
+Two more settings protect Frigate itself:
+
+- `video_download_timeout_seconds` (default `120`) — how long to wait for Frigate's `clip.mp4`.
+  Frigate builds each clip with ffmpeg on request and **keeps going after the client gives up**, so
+  a timeout shorter than Frigate needs leaves an abandoned ffmpeg job inside Frigate on every
+  retry. Under load these can pile up until Frigate's API stops answering (its container turns
+  `unhealthy` and its own `/api/version` healthcheck times out). Waiting for the clip keeps the
+  number of clip jobs at most one per video stage.
+- `frigate_health_check` (default `true`), `frigate_health_timeout_seconds` (`3`),
+  `frigate_unavailable_backoff_seconds` (`60`), `frigate_health_cache_seconds` (`15`) — before
+  claiming work, the crop and video stages check that Frigate's `/api/version` answers. If it
+  doesn't, they pause for the backoff period instead of sending more requests. A row whose request
+  times out *because Frigate is down* goes back to `retry` without using up one of its attempts,
+  so an outage delays events rather than marking them `failed`. If Frigate answers the check but
+  one specific request still fails, that counts as a normal failed attempt.
+
 `store_video_events`/`store_video_alerts` can each be set globally via `defaults:`, or per object type —
 e.g. skip storing clips for `person` while `car` still gets them. Setting either `true` for at
 least one type is enough to start that stage's poll thread even if nothing else enables it (same

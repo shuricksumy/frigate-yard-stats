@@ -88,6 +88,29 @@ This stage is owned by n8n, not `ingest-worker` — see [`n8n.md`](n8n.md):
   `defaults:`, not `.env` — so a backlogged row gives up sooner instead of burning attempts on a
   clip that's already gone) are the two real levers here.
 
+## Frigate turns `unhealthy` / crop and video requests time out
+
+Symptoms: `docker ps` shows Frigate as `(unhealthy)`, Frigate's own log repeats
+`upstream timed out ... subrequest: "/auth"` for `GET /api/version`, and `ingest-worker` logs
+`Read timed out` for `/api/events/<id>` or `clip.mp4`. Inside Frigate, `pgrep -c ffmpeg` shows far
+more ffmpeg processes than you have cameras.
+
+Cause: every `clip.mp4` request makes Frigate export the clip with ffmpeg, and Frigate keeps
+running that export after the client disconnects. If clip requests time out and are retried, the
+abandoned exports pile up until Frigate's API has no free workers left, and even its own
+healthcheck fails.
+
+- Recover: `docker stop ingest-worker`, `docker restart frigate`, wait for `(healthy)`, then start
+  `ingest-worker` again.
+- Prevent: keep `video_download_timeout_seconds` (default `120`) long enough for Frigate to export
+  a clip under load, and leave `frigate_health_check` on (default) so the crop/video stages pause
+  while Frigate isn't answering. Raising `video_initial_wait_seconds` (e.g. `60`) also helps, since
+  a clip whose last minutes are still being recorded is slower to export. See
+  [configuration.md](configuration.md#video-storage).
+- While Frigate is down, rows go back to `retry` without using up an attempt
+  (`ingest-worker` logs `deferred ... Frigate API not answering`), so they're processed once
+  Frigate recovers rather than ending up `failed`.
+
 ## Event images never get stored (`store_event_images` on, but `raw_events.image_path` stays null)
 
 This project used to have a separate "alert stage" that gathered and could optionally store its

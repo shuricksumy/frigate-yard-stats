@@ -936,6 +936,18 @@ def mark_visit_video_retry_or_failed(visit_id: int, max_attempts: int) -> None:
     )
 
 
+def release_visit_video_claim(visit_id: int) -> None:
+    # Same as release_crop_claim, for the visits video stage.
+    _execute(
+        """
+        UPDATE yard_stats.visits
+        SET video_status = 'retry', video_status_changed_at = now()
+        WHERE id = %s
+        """,
+        (visit_id,),
+    )
+
+
 def reap_stale_visit_summary_processing(stale_minutes: int) -> None:
     _execute(
         """
@@ -1189,6 +1201,20 @@ def mark_crop_failed(event_id: int, max_attempts: int | None = None) -> None:
     )
 
 
+def release_crop_claim(event_id: int) -> None:
+    # Frigate was down (frigate_health.confirm_down) when this row's request failed: put it back to
+    # 'retry' WITHOUT counting an attempt, so an outage delays rows instead of failing them. The
+    # health gate keeps it from being re-claimed until Frigate answers again.
+    _execute(
+        """
+        UPDATE yard_stats.raw_events
+        SET crop_status = 'retry', crop_status_changed_at = now()
+        WHERE id = %s
+        """,
+        (event_id,),
+    )
+
+
 def set_telegram_photo_message_id(event_id: int, message_id: int) -> None:
     _execute(
         "UPDATE yard_stats.raw_events SET telegram_photo_message_id = %s WHERE id = %s",
@@ -1327,6 +1353,18 @@ def mark_video_retry_or_failed(event_id: int, max_attempts: int) -> None:
         WHERE id = %s
         """,
         (max_attempts, event_id),
+    )
+
+
+def release_video_claim(event_id: int) -> None:
+    # Same as release_crop_claim, for the events video stage.
+    _execute(
+        """
+        UPDATE yard_stats.raw_events
+        SET video_status = 'retry', video_status_changed_at = now()
+        WHERE id = %s
+        """,
+        (event_id,),
     )
 
 

@@ -210,6 +210,12 @@ VIDEO_INITIAL_WAIT_SECONDS = 10.0
 # real clip -- same >1000-byte check as the n8n workflow's "Check Clip Size" node.
 VIDEO_MIN_VALID_BYTES = 1000
 VIDEO_MAX_ATTEMPTS = 5
+# How long to wait for Frigate's clip.mp4 response. Frigate builds the clip with ffmpeg when asked
+# and keeps doing so even after the client disconnects. A timeout shorter than Frigate needs under
+# load therefore leaves an abandoned ffmpeg job behind on every retry (seen live: ~50 of them, and
+# Frigate's API stopped answering). Waiting long enough means at most VIDEO_PARALLEL_LIMIT clip
+# jobs per video stage are ever running in Frigate on our behalf.
+VIDEO_DOWNLOAD_TIMEOUT_SECONDS = 120.0
 VIDEO_RETRY_WAIT_SECONDS = 5.0
 # If set, never claim rows older than this many hours -- same throughput safety valve as
 # /ai-queue/claim's max_age_hours, applied here since the video stage's clip source (Frigate's
@@ -219,6 +225,17 @@ VIDEO_RETRY_WAIT_SECONDS = 5.0
 # stays video_status='new'/'retry' indefinitely rather than burning attempts on a clip that's
 # very likely already gone. None (the fallback default) means no age limit.
 VIDEO_MAX_AGE_HOURS = None
+
+# Frigate health gate (frigate_health.py): crop/video stages probe GET /api/version before claiming
+# work and pause while Frigate isn't answering, instead of adding more requests to an overloaded
+# Frigate. A timeout/connection error on a row is only counted as a failed attempt if Frigate is
+# answering its health probe; during an outage the row goes back to 'retry' uncounted.
+FRIGATE_HEALTH_CHECK = True
+FRIGATE_HEALTH_TIMEOUT_SECONDS = 3.0
+# How long to pause the stages after a failed probe before probing again.
+FRIGATE_UNAVAILABLE_BACKOFF_SECONDS = 60.0
+# Reuse a successful probe result for this long instead of probing on every poll tick.
+FRIGATE_HEALTH_CACHE_SECONDS = 15.0
 
 # Independent video-storage switch for the visits flow (frigate/reviews) -- separate from
 # STORE_VIDEO_EVENTS above, which only ever gates the events flow (frigate/events, per-raw_event clips).
@@ -401,6 +418,11 @@ _PROFILE_DEFAULTS_MAP = {
     "VIDEO_MAX_ATTEMPTS": "video_max_attempts",
     "VIDEO_RETRY_WAIT_SECONDS": "video_retry_wait_seconds",
     "VIDEO_MAX_AGE_HOURS": "video_max_age_hours",
+    "VIDEO_DOWNLOAD_TIMEOUT_SECONDS": "video_download_timeout_seconds",
+    "FRIGATE_HEALTH_CHECK": "frigate_health_check",
+    "FRIGATE_HEALTH_TIMEOUT_SECONDS": "frigate_health_timeout_seconds",
+    "FRIGATE_UNAVAILABLE_BACKOFF_SECONDS": "frigate_unavailable_backoff_seconds",
+    "FRIGATE_HEALTH_CACHE_SECONDS": "frigate_health_cache_seconds",
     "AI_STAGE_PARALLEL_LIMIT": "ai_stage_parallel_limit",
     "AI_STAGE_STALE_MINUTES": "ai_stage_stale_minutes",
     "AI_STAGE_MAX_ATTEMPTS": "ai_stage_max_attempts",

@@ -2,6 +2,7 @@ import logging
 
 import config
 import db
+import frigate_health
 import poll_loop
 import profile_config
 import telegram
@@ -68,7 +69,15 @@ def process_claimed_event(row: dict, profile: dict | None = None) -> None:
                 "Sent video to Telegram (not stored) for raw_event id=%s det_id=%s", event_id, row.get("det_id"),
             )
 
-    except Exception:
+    except Exception as exc:
+        if frigate_health.is_frigate_unreachable_error(exc) and frigate_health.confirm_down():
+            # Frigate itself isn't answering -- release uncounted; the gate pauses this stage.
+            logger.warning(
+                "Video deferred for raw_event id=%s det_id=%s: Frigate API not answering (%s)",
+                event_id, row.get("det_id"), exc,
+            )
+            db.release_video_claim(event_id)
+            return
         logger.warning(
             "Video download/send not ready or failed for raw_event id=%s det_id=%s (attempt %s/%s)",
             event_id, row.get("det_id"), row.get("video_attempt_count", 0) + 1, config.VIDEO_MAX_ATTEMPTS,
@@ -91,11 +100,20 @@ def run_once(profile: dict | None = None) -> None:
     # conflated (a plain `if not object_types` would wrongly skip the unfiltered case).
     if object_types is not None and not object_types:
         return
-    for row in db.claim_video_batch(
+    # Don't add clip exports to a Frigate that isn't answering (see frigate_health.py).
+    if not frigate_health.is_available():
+        return
+    claimed = db.claim_video_batch(
         available_capacity, config.VIDEO_MAX_AGE_HOURS,
         object_types=object_types, exclude_object_types=exclude_object_types,
         post_padding_seconds=profile_config.max_video_post_padding_seconds(profile),
-    ):
+    )
+    for i, row in enumerate(claimed):
+        if i > 0 and not frigate_health.is_available():
+            # Frigate went down mid-batch: release the rest uncounted (see crop_worker.run_once).
+            for rest in claimed[i:]:
+                db.release_video_claim(rest["id"])
+            break
         process_claimed_event(row, profile)
 
 
@@ -115,6 +133,8 @@ def _startup_settings() -> dict:
         "min_valid_bytes": config.VIDEO_MIN_VALID_BYTES,
         "max_attempts": config.VIDEO_MAX_ATTEMPTS,
         "retry_wait": f"{config.VIDEO_RETRY_WAIT_SECONDS}s",
+        "download_timeout": f"{config.VIDEO_DOWNLOAD_TIMEOUT_SECONDS}s",
+        "frigate_health_check": config.FRIGATE_HEALTH_CHECK,
         "max_age_hours": config.VIDEO_MAX_AGE_HOURS,
         "poll_interval": f"{config.POLL_INTERVAL_SECONDS}s",
     }

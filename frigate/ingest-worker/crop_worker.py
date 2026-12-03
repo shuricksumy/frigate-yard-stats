@@ -4,6 +4,7 @@ import config
 import crop
 import db
 import event_images
+import frigate_health
 import poll_loop
 import profile_config
 import retention
@@ -55,7 +56,16 @@ def process_claimed_event(row: dict, profile: dict | None = None) -> None:
         except Exception:
             logger.warning("Telegram photo send raised unexpectedly for raw_event id=%s", event_id, exc_info=True)
 
-    except Exception:
+    except Exception as exc:
+        if frigate_health.is_frigate_unreachable_error(exc) and frigate_health.confirm_down():
+            # Frigate itself isn't answering -- not this row's fault. Release it uncounted; the
+            # health gate pauses this stage until Frigate is back.
+            logger.warning(
+                "Crop deferred for raw_event id=%s det_id=%s: Frigate API not answering (%s)",
+                event_id, row.get("det_id"), exc,
+            )
+            db.release_crop_claim(event_id)
+            return
         logger.exception("Crop failed for raw_event id=%s det_id=%s", event_id, row.get("det_id"))
         db.mark_crop_failed(event_id)
 
@@ -68,8 +78,18 @@ def run_once(profile: dict | None = None) -> None:
     available_capacity = max(0, config.PARALLEL_LIMIT - in_progress)
     if available_capacity <= 0:
         return
+    # Don't add requests to a Frigate that isn't answering (see frigate_health.py).
+    if not frigate_health.is_available():
+        return
 
-    for row in db.claim_next_batch(available_capacity):
+    rows = db.claim_next_batch(available_capacity)
+    for i, row in enumerate(rows):
+        if i > 0 and not frigate_health.is_available():
+            # Frigate went down mid-batch: release the rest of the batch uncounted instead of
+            # leaving it 'processing' until the stale reaper picks it up.
+            for rest in rows[i:]:
+                db.release_crop_claim(rest["id"])
+            break
         process_claimed_event(row, profile)
 
 

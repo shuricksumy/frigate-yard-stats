@@ -2,6 +2,7 @@ import logging
 
 import config
 import db
+import frigate_health
 import poll_loop
 import profile_config
 import telegram
@@ -76,7 +77,14 @@ def process_claimed_visit(visit: dict, profile: dict | None = None) -> None:
                 "Sent visit video to Telegram (not stored) for visit id=%s camera=%s", visit_id, visit.get("cameras"),
             )
 
-    except Exception:
+    except Exception as exc:
+        if frigate_health.is_frigate_unreachable_error(exc) and frigate_health.confirm_down():
+            # Frigate itself isn't answering -- release uncounted; the gate pauses this stage.
+            logger.warning(
+                "Visit video deferred for visit id=%s: Frigate API not answering (%s)", visit_id, exc,
+            )
+            db.release_visit_video_claim(visit_id)
+            return
         logger.warning(
             "Visit video download/send not ready or failed for visit id=%s (attempt %s/%s)",
             visit_id, visit.get("video_attempt_count", 0) + 1, config.VIDEO_MAX_ATTEMPTS,
@@ -99,11 +107,20 @@ def run_once(profile: dict | None = None) -> None:
     # conflated (a plain `if not object_types` would wrongly skip the unfiltered case).
     if object_types is not None and not object_types:
         return
-    for visit in db.claim_visit_video_batch(
+    # Don't add clip exports to a Frigate that isn't answering (see frigate_health.py).
+    if not frigate_health.is_available():
+        return
+    claimed = db.claim_visit_video_batch(
         available_capacity, config.VIDEO_MAX_AGE_HOURS,
         object_types=object_types, exclude_object_types=exclude_object_types,
         post_padding_seconds=profile_config.max_video_post_padding_seconds(profile),
-    ):
+    )
+    for i, visit in enumerate(claimed):
+        if i > 0 and not frigate_health.is_available():
+            # Frigate went down mid-batch: release the rest uncounted (see crop_worker.run_once).
+            for rest in claimed[i:]:
+                db.release_visit_video_claim(rest["id"])
+            break
         process_claimed_visit(visit, profile)
 
 

@@ -62,6 +62,7 @@ PROVIDERS = {"llama_proxy", "openai", "anthropic"}
 BOOL_KEYS = {
     "ai_events_stage_enabled", "store_event_images", "store_video_events", "store_video_alerts",
     "enabled", "per_camera", "send_when_empty", "enable_thinking", "hourly_summaries",
+    "frigate_health_check",
 }
 STRING_KEYS = {"event_prompt", "alert_prompt", "report_prompt", "report_hourly_prompt", "prompt", "chat_path", "model", "timezone", "title"}
 # Numbers that may also be null (= no limit).
@@ -75,7 +76,7 @@ NUMBER_KEYS = (
         "hourly_max_wait_minutes", "hourly_max_tokens", "hourly_max_input_lines", "hourly_batch_size",
     }
     | DEFAULTS_ONLY_KEYS
-) - NULLABLE_NUMBER_KEYS
+) - NULLABLE_NUMBER_KEYS - BOOL_KEYS
 
 
 class ProfileError(Exception):

@@ -1373,6 +1373,31 @@ conservative, never too early. `tests/conftest.py` zeroes all three waits suite-
 DB test claims a row it inserted the same instant); `tests/test_claim_readiness_gate.py` tests the
 gates themselves with explicit values.
 
+#### Frigate health gate (`frigate_health.py`) and the clip-export pile-up
+
+Found live: Frigate went `unhealthy` with ~50 ffmpeg processes and its API (even its own
+`/api/version` healthcheck, via nginx's `/auth` subrequest) timing out. Cause: `video.download_clip`
+used a hard-coded 30s timeout, and Frigate keeps exporting a `clip.mp4` after the client
+disconnects. Each timed-out request plus its retry (every ~35s) left one more orphaned ffmpeg job
+inside Frigate; `VIDEO_PARALLEL_LIMIT` only bounds requests we are still waiting on, not abandoned
+ones. The crop stage's 10s `/api/events/<id>` requests then timed out too, and each burned one of
+the row's `MAX_ATTEMPTS`, so every event in the outage window ended up `failed`.
+
+Fix, three parts:
+- `VIDEO_DOWNLOAD_TIMEOUT_SECONDS` (`video_download_timeout_seconds`, default 120) replaces the
+  hard-coded 30s, so we wait for the export instead of abandoning it.
+- `frigate_health.is_available()` gates `crop_worker`/`video_worker`/`alert_video_worker`'s
+  `run_once` before they claim: a `GET /api/version` probe (`frigate_health_timeout_seconds`, 3s),
+  cached for `frigate_health_cache_seconds` when OK; on failure the gate closes for
+  `frigate_unavailable_backoff_seconds` (60s). Module-level state shared by the threads. If the
+  gate closes mid-batch, the rest of the claimed batch is released back to `retry`.
+- On a connect/timeout error, the worker calls `frigate_health.confirm_down()` (a fresh probe). If
+  Frigate is really down, the row is released with `db.release_crop_claim`/`release_video_claim`/
+  `release_visit_video_claim` (status `retry`, attempt count unchanged). If the probe succeeds,
+  the failure is counted as normal, so one permanently-bad row can't retry forever.
+`frigate_health_check: false` turns all of it off. `tests/conftest.py` disables the gate
+suite-wide (the test `FRIGATE_API_BASE` isn't reachable); `tests/test_frigate_health.py` covers it.
+
 #### `TELEGRAM_API_BASE_URL` -- optional self-hosted Local Bot API server
 
 Every Telegram request in `telegram.py` (`send_photo`/`send_visit_summary`/`_post_video`) builds

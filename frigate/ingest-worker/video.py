@@ -51,7 +51,7 @@ def download_clip(
     post_padding_seconds: float | None = None,
 ) -> bytes:
     url = build_clip_url(row, pre_padding_seconds, post_padding_seconds)
-    resp = requests.get(url, timeout=30)
+    resp = requests.get(url, timeout=config.VIDEO_DOWNLOAD_TIMEOUT_SECONDS)
     resp.raise_for_status()
     content = resp.content
     if len(content) <= config.VIDEO_MIN_VALID_BYTES:
