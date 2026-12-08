@@ -34,7 +34,7 @@ jobs:
         # CREATE EXTENSION IF NOT EXISTS vector needs the extension actually present in the image,
         # not just SQL to enable it (same class of gap the ffmpeg CI fix addressed: a runtime
         # capability the code now depends on, silently missing from the CI service container).
-        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
         env:
           POSTGRES_USER: n8n_projects
           POSTGRES_PASSWORD: test
